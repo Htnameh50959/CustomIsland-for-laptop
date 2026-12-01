@@ -1568,6 +1568,9 @@ class Island extends St.Widget {
         this._notifPrompt = n.urgency === Urgency.CRITICAL && (n.actions?.length ?? 0) > 0;
         this._notifExpanded = this._notifPrompt; // others start folded
         this._notifGone = false;
+        // Now, not in the deferred redraw below: _showActivity needs it to make a
+        // call "sticky" (it ends when the call does, not after the 60 s prompt timeout).
+        this._liveNotification = this._classifyLiveNotification(n);
         if (replacing && this._current === 'notif') {
             // old text fades out, new text fades in, and the island gives a little bounce
             v.remove_all_transitions();
@@ -1591,7 +1594,10 @@ class Island extends St.Widget {
         }
         this._notification = n;
         this._notifGone = false;
-        this._notifExpanded = false;
+        // A prompt stays open with its buttons. (Resetting it here hid them whenever
+        // the prompt replaced a notification already on screen: that redraw runs
+        // after this, e.g. a call arriving just after a caller-ID alert.)
+        this._notifExpanded = this._notifPrompt;
         this._notifSourceApp = n.source?.app ?? null;
         this._notifShownAt = GLib.get_monotonic_time() / 1000;
         // The app may withdraw it while it's on screen. Keep showing it until it
