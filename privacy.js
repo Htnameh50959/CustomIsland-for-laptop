@@ -1,15 +1,25 @@
 // Mic / camera / Wi-Fi hotspot watchers for sticky island pills.
 //
-// Mic:     `pactl list short source-outputs` (PipeWire/Pulse — any recorder).
-// Camera:  `wpctl status` Video → Streams (WirePlumber).
+// Mic:     GNOME's own sound mixer: an app recording from any input, the same
+//          check as the top bar's microphone icon. Event driven, no polling.
+// Camera:  `wpctl status` Video → Streams (WirePlumber), polled.
 // Hotspot: NetworkManager Wi-Fi device in AP mode + `iw … station dump`.
 //
-// Privacy signals are debounced (two hits in a row) so a flaky probe cannot
-// pin the island open forever.
+// Signals are debounced (on only after a short, steady while) so a flaky probe
+// or an app that opens the mic for a moment cannot flash or pin the island.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import NM from 'gi://NM';
+
+import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
+
+const POLL_MS = 2000;
+const MIC_SETTLE_MS = 1000;
+// They show the input level, so they look like they're recording (GNOME skips them too).
+const MIC_SKIPPED_APPS = ['org.gnome.VolumeControl', 'org.PulseAudio.pavucontrol'];
+const NM_AP_MODE = 3; // NM.80211Mode.AP
 
 export class PrivacyMonitor {
     constructor(onChange) {
@@ -19,16 +29,22 @@ export class PrivacyMonitor {
         this.hotspotOn = false;
         this.hotspotClients = 0;
 
+        this._destroyed = false;
+        this._cancellable = new Gio.Cancellable();
         this._nm = null;
+        this._nmIds = [];      // [object, handler id], disconnected in destroy()
+        this._mixer = null;
+        this._mixerIds = [];
+        this._micTimer = 0;
         this._pollId = 0;
         this._busy = false;
-        this._micHits = 0;
         this._camHits = 0;
     }
 
     start() {
+        this._setupMic();
         this._setupHotspot();
-        this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+        this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_MS, () => {
             this._poll();
             return GLib.SOURCE_CONTINUE;
         });
@@ -36,138 +52,181 @@ export class PrivacyMonitor {
     }
 
     destroy() {
+        this._destroyed = true;
+        this._cancellable.cancel();
         if (this._pollId) {
             GLib.source_remove(this._pollId);
             this._pollId = 0;
         }
+        if (this._micTimer) {
+            GLib.source_remove(this._micTimer);
+            this._micTimer = 0;
+        }
+        for (const id of this._mixerIds)
+            GObject.signal_handler_disconnect(this._mixer, id);
+        this._mixerIds = [];
+        this._mixer = null;
+        // Not obj.disconnect(id): NM.Device.disconnect() takes the device offline.
+        for (const [obj, id] of this._nmIds)
+            GObject.signal_handler_disconnect(obj, id);
+        this._nmIds = [];
         this._nm = null;
     }
 
+    _set(prop, value) {
+        if (this._destroyed || this[prop] === value)
+            return;
+        this[prop] = value;
+        this._onChange();
+    }
+
+    // -------------------------------------------------------------- mic --
+    _setupMic() {
+        try {
+            this._mixer = Volume.getMixerControl();
+        } catch (e) {
+            console.warn(`[custom-island] mic monitor: ${e.message}`);
+            return;
+        }
+        const check = () => this._checkMic();
+        for (const signal of ['stream-added', 'stream-removed', 'state-changed'])
+            this._mixerIds.push(this._mixer.connect(signal, check));
+        check();
+    }
+
+    _recording() {
+        return this._mixer.get_source_outputs().some(
+            out => !MIC_SKIPPED_APPS.includes(out.get_application_id()));
+    }
+
+    _checkMic() {
+        if (!this._recording()) {
+            if (this._micTimer) {
+                GLib.source_remove(this._micTimer);
+                this._micTimer = 0;
+            }
+            this._set('micActive', false);
+            return;
+        }
+        if (this.micActive || this._micTimer)
+            return;
+        // turn on only if it's still recording a moment later
+        this._micTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MIC_SETTLE_MS, () => {
+            this._micTimer = 0;
+            this._set('micActive', this._recording());
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // ----------------------------------------------------------- camera --
     _poll() {
         if (this._busy)
             return;
         this._busy = true;
-        let pending = 2;
-        const done = () => {
-            pending -= 1;
-            if (pending <= 0)
-                this._busy = false;
-        };
-        this._run(['pactl', 'list', 'short', 'source-outputs'], out => {
-            // Ignore blank / "Failure:" lines from a missing server.
-            const lines = out.split('\n').map(s => s.trim()).filter(s => s && !/^Failure/i.test(s));
-            this._setDebounced('mic', lines.length > 0);
-            done();
-        }, () => {
-            this._setDebounced('mic', false);
-            done();
-        });
         this._run(['wpctl', 'status'], out => {
-            this._setDebounced('cam', this._videoStreamActive(out));
-            done();
+            this._busy = false;
+            this._setCamera(this._videoStreamActive(out));
         }, () => {
-            this._setDebounced('cam', false);
-            done();
+            this._busy = false;
+            this._setCamera(false);
         });
         this._refreshHotspotClients();
     }
 
-    // Require two consecutive positives to turn on; clear on the first negative.
-    _setDebounced(which, raw) {
-        const hitsKey = which === 'mic' ? '_micHits' : '_camHits';
-        const prop = which === 'mic' ? 'micActive' : 'cameraActive';
-        if (raw) {
-            this[hitsKey] = Math.min(2, this[hitsKey] + 1);
-        } else {
-            this[hitsKey] = 0;
-        }
-        const next = this[hitsKey] >= 2;
-        if (next === this[prop])
-            return;
-        this[prop] = next;
-        this._onChange();
+    // Two positives in a row to turn on; the first negative turns it off.
+    _setCamera(raw) {
+        this._camHits = raw ? Math.min(2, this._camHits + 1) : 0;
+        this._set('cameraActive', this._camHits >= 2);
     }
 
     _run(argv, ok, fail) {
         let proc;
         try {
-            proc = Gio.Subprocess.new(
-                argv,
+            proc = Gio.Subprocess.new(argv,
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
         } catch {
             fail();
             return;
         }
-        proc.communicate_utf8_async(null, null, (_p, res) => {
+        proc.communicate_utf8_async(null, this._cancellable, (_p, res) => {
+            if (this._destroyed)
+                return;
+            let stdout;
             try {
-                const [, stdout] = proc.communicate_utf8_finish(res);
-                ok(stdout ?? '');
+                [, stdout] = proc.communicate_utf8_finish(res);
             } catch {
                 fail();
+                return;
             }
+            ok(stdout ?? '');
         });
     }
 
-    // True only when WirePlumber lists a real client under Video → Streams.
+    // True only when WirePlumber lists a client under Video → Streams:
+    //   Video
+    //    ├─ Devices: …
+    //    ├─ Streams:
+    //    │      72. Firefox
     _videoStreamActive(text) {
-        const lines = text.split('\n');
         let inVideo = false;
         let inStreams = false;
-        for (const raw of lines) {
-            // Top-level section headers are unindented words.
-            if (/^(Audio|Video|Settings)\b/.test(raw.trim()) && !/^\s/.test(raw.replace(/^[│|*\s└├─┐┘┤┬┴┼]+/, ''))) {
-                // Fall through to the simpler checks below.
-            }
-            if (/^Video\b/.test(raw.trim()) && !raw.trim().startsWith('Video/')) {
-                // Only the main "Video" block (not a property name).
-                if (/^\s*Video\s*$/.test(raw) || /^Video\s*$/.test(raw.trim())) {
-                    inVideo = true;
-                    inStreams = false;
-                    continue;
-                }
-            }
+        for (const raw of text.split('\n')) {
             if (/^\s*Video\s*$/.test(raw)) {
                 inVideo = true;
                 inStreams = false;
                 continue;
             }
-            if (inVideo && (/^\s*Audio\s*$/.test(raw) || /^\s*Settings\s*$/.test(raw)))
+            if (!inVideo)
+                continue;
+            if (/^\s*(Audio|Settings)\s*$/.test(raw))
                 break;
-            if (inVideo && /Streams:\s*$/.test(raw)) {
+            if (/Streams:\s*$/.test(raw)) {
                 inStreams = true;
                 continue;
             }
-            if (inVideo && inStreams) {
-                // Left streams for another Video subsection.
-                if (/Devices:|Sources:|Sinks:|endpoints:/i.test(raw)) {
-                    inStreams = false;
-                    continue;
-                }
-                // Client stream: "72. Firefox" / "  *   72. Firefox"
-                if (/\d+\.\s+\S+/.test(raw))
-                    return true;
+            if (!inStreams)
+                continue;
+            // left the streams for another Video subsection
+            if (/Devices:|Sources:|Sinks:|Filters:|endpoints:/i.test(raw)) {
+                inStreams = false;
+                continue;
             }
+            if (/\d+\.\s+\S+/.test(raw))
+                return true;
         }
         return false;
     }
 
     // ---------------------------------------------------------- hotspot --
     _setupHotspot() {
-        try {
-            this._nm = NM.Client.new(null);
-        } catch (e) {
-            console.warn(`[custom-island] hotspot monitor: ${e.message}`);
-            return;
-        }
-        this._nm.connect('device-added', () => this._refreshHotspot());
-        this._nm.connect('device-removed', () => this._refreshHotspot());
-        this._nm.connect('active-connection-added', () => this._refreshHotspot());
-        this._nm.connect('active-connection-removed', () => this._refreshHotspot());
-        for (const d of this._nm.get_devices()) {
-            if (d.get_device_type() !== NM.DeviceType.WIFI)
-                continue;
-            d.connect('notify::mode', () => this._refreshHotspot());
-            d.connect('state-changed', () => this._refreshHotspot());
+        // async: the synchronous NM.Client.new() would hold up the shell at login
+        NM.Client.new_async(this._cancellable, (_o, res) => {
+            try {
+                this._nm = NM.Client.new_finish(res);
+            } catch (e) {
+                if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    console.warn(`[custom-island] hotspot monitor: ${e.message}`);
+                return;
+            }
+            if (this._destroyed) {
+                this._nm = null;
+                return;
+            }
+            const refresh = () => this._refreshHotspot();
+            for (const signal of ['active-connection-added', 'active-connection-removed'])
+                this._nmIds.push([this._nm, this._nm.connect(signal, refresh)]);
+            this._nmIds.push([this._nm, this._nm.connect('device-added', (_c, d) => this._watchDevice(d))]);
+            this._nmIds.push([this._nm, this._nm.connect('device-removed', refresh)]);
+            this._nm.get_devices().forEach(d => this._watchDevice(d));
+            refresh();
+        });
+    }
+
+    _watchDevice(d) {
+        if (d.get_device_type() === NM.DeviceType.WIFI) {
+            const refresh = () => this._refreshHotspot();
+            this._nmIds.push([d, d.connect('notify::mode', refresh)]);
+            this._nmIds.push([d, d.connect('state-changed', refresh)]);
         }
         this._refreshHotspot();
     }
@@ -180,27 +239,21 @@ export class PrivacyMonitor {
 
     _isAp(d) {
         try {
-            const mode = typeof d.get_mode === 'function' ? d.get_mode() : d.mode;
-            // NM.80211Mode.AP === 3
-            return mode === 3;
+            return d.get_mode() === NM_AP_MODE;
         } catch {
             return false;
         }
     }
 
     _refreshHotspot() {
-        const on = this._wifiDevices().some(d => this._isAp(d));
-        if (on === this.hotspotOn) {
-            if (!on && this.hotspotClients !== 0) {
-                this.hotspotClients = 0;
-                this._onChange();
-            }
+        if (this._destroyed)
             return;
-        }
-        this.hotspotOn = on;
+        const on = this._wifiDevices().some(d => this._isAp(d));
         if (!on)
             this.hotspotClients = 0;
-        this._onChange();
+        if (on === this.hotspotOn)
+            return;
+        this._set('hotspotOn', on);
         if (on)
             this._refreshHotspotClients();
     }
@@ -212,11 +265,7 @@ export class PrivacyMonitor {
         if (!iface)
             return;
         this._run(['iw', 'dev', iface, 'station', 'dump'], out => {
-            const count = (out.match(/^Station /gm) || []).length;
-            if (count === this.hotspotClients)
-                return;
-            this.hotspotClients = count;
-            this._onChange();
+            this._set('hotspotClients', (out.match(/^Station /gm) || []).length);
         }, () => {});
     }
 }

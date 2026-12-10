@@ -837,7 +837,10 @@ class Island extends St.Widget {
         };
         this._notifHold = 0;
         this._activityExpire = expire;
-        this._activityTimer = this._after(sticky ? CONFIG.LIVE_MS : ms, expire);
+        // A live activity stays at least LIVE_MS but never less than it asked for:
+        // a call's Accept / Decline prompt (60 s) used to close after 4.5 s.
+        // Withdrawing the notification still ends it early (see _presentNotification).
+        this._activityTimer = this._after(sticky ? Math.max(ms, CONFIG.LIVE_MS) : ms, expire);
         this._render();
     }
 
@@ -1039,8 +1042,11 @@ class Island extends St.Widget {
             this._applyArt(url);
             return;
         }
-        if (!/^https?:\/\//.test(url))
+        // data: or other URLs we can't load: show the placeholder, not the last song's art
+        if (!/^https?:\/\//.test(url)) {
+            this._applyArt(null);
             return;
+        }
 
         const name = GLib.compute_checksum_for_string(GLib.ChecksumType.MD5, url, -1);
         const file = Gio.File.new_for_path(GLib.build_filenamev([this._cacheDir, name]));
@@ -1347,6 +1353,13 @@ class Island extends St.Widget {
             return;
         }
         const showing = this._activity?.kind === 'notif' && !!this._notification && this._notification !== n;
+        // A question waiting for an answer (an incoming call's Accept / Decline)
+        // keeps the island; ordinary messages wait behind it ("· 1 MORE").
+        if (showing && this._notifPrompt && !this._notifGone && n.urgency !== Urgency.CRITICAL) {
+            this._queueNotification(n);
+            this._showMoreCount();
+            return;
+        }
         // A pop-up that only just appeared is read first; this one waits its turn
         // instead of wiping it away (the old behaviour lost the first of two
         // messages that came in together).
@@ -1357,6 +1370,10 @@ class Island extends St.Widget {
             this._shortenActivity(this._notifShownAt + CONFIG.NOTIF_MIN_READ_MS - GLib.get_monotonic_time() / 1000);
             return;
         }
+        // A call, timer or question that's still open comes back after this one
+        // instead of being wiped away by an ordinary message.
+        if (showing && !this._notifGone && (this._liveNotification || this._notifPrompt))
+            this._queueNotification(this._notification);
         this._burst = 1;
         this._presentNotification(n, showing);
     }
@@ -1607,7 +1624,8 @@ class Island extends St.Widget {
             if (this._notification !== n)
                 return;
             this._notifGone = true;
-            if (this._activity?.kind === 'notif' && this._activity.sticky)
+            // a live activity is over, and a withdrawn question can't be answered
+            if (this._activity?.kind === 'notif' && (this._activity.sticky || this._notifPrompt))
                 this._endActivity();
         }, this);
         // Calls, navigation and timers are live activities: they stay up until their
@@ -1673,15 +1691,20 @@ class Island extends St.Widget {
 
     // Like OriginOS: copy a link or an email address and the island offers to open it.
     _setupClipboard() {
-        global.display.get_selection().connectObject('owner-changed', (_sel, type) => {
+        const selection = global.display.get_selection();
+        selection.connectObject('owner-changed', (_sel, type) => {
             if (type !== Meta.SelectionType.SELECTION_CLIPBOARD)
                 return;
+            // Password managers (KeePassXC, KDE apps…) tag what they copy as secret.
+            const secret = (selection.get_mimetypes(type) ?? [])
+                .includes('x-kde-passwordManagerHint');
             St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_c, text) => {
-                // Clipboard sync: what you copy here goes to the phone (Notify Bridge).
-                if (text && text !== this._fromPhone)
+                // Clipboard sync: what you copy here goes to the phone (Notify Bridge),
+                // but never a password.
+                if (text && text !== this._fromPhone && !secret && !this._looksSecret(text.trim()))
                     this._sendClipboardToPhone(text);
                 if (CONFIG.COPIED_LINKS)
-                    this._onCopied(text);
+                    this._onCopied(text, secret);
             });
         }, this);
 
@@ -1739,9 +1762,14 @@ class Island extends St.Widget {
     }
 
     // Copy & Go: recognise links, emails, phone numbers and plain text.
-    _onCopied(text) {
+    // `secret`: the app that copied it marked it as a password.
+    _onCopied(text, secret = false) {
         const t = (text ?? '').trim();
         if (!t || t.length > 20000 || this._isFullscreen())
+            return;
+        // Nothing to suggest for a password: don't put it on screen, or offer to
+        // send it to a search engine.
+        if (secret)
             return;
         // GNOME reports each copy once (some apps twice in a row): only a repeat
         // within a second is the same copy. Copying the same text again later is
@@ -1769,11 +1797,15 @@ class Island extends St.Widget {
                 ['Message', false, () => this._openUri(`sms:${number}`)],
                 ['New contact', false, () => this._openContacts(number)],
             ];
+        } else if (this._looksSecret(t)) {
+            // looks like a password: never put it on screen, and no Search button
+            // (a click on the card would have sent it to Google)
+            [icon, kind, shown] = ['dialog-password-symbolic', 'COPIED', '••••••••'];
+            actions = [];
         } else {
             const q = encodeURIComponent(t.slice(0, 1000));
             [icon, kind] = ['edit-copy-symbolic', 'COPY & GO'];
-            // looks like a password: never put it on screen
-            shown = this._looksSecret(t) ? '••••••••' : t.replace(/\s+/g, ' ').slice(0, 200);
+            shown = t.replace(/\s+/g, ' ').slice(0, 200);
             actions = [
                 ['Search', true, () => this._openUri(`https://www.google.com/search?q=${q}`)],
                 ['Translate', false, () => this._openUri(`https://translate.google.com/?sl=auto&op=translate&text=${q}`)],
@@ -1794,7 +1826,8 @@ class Island extends St.Widget {
             });
             this._linkActions.add_child(b);
         }
-        this._linkPrimary = actions[0][2];
+        this._linkPrimary = actions[0]?.[2] ?? null;
+        this._linkActions.visible = actions.length > 0;
         this._fitLink();
         this._showActivity('link', CONFIG.LINK_MS);
     }

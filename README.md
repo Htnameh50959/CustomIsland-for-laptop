@@ -13,7 +13,7 @@ Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer)
 | Navigation | Maps / navigation notifications stay until the route ends. |
 | Call status | Phone / call notifications stay on the island while the call is active. |
 | Notifications | Show the sender's picture with the app's icon on its corner. Click to expand (Clear, Open and the app's own buttons), click again to open the app; right-click for the controls. Notifications that arrive together wait their turn ("· 2 MORE"); scroll over the island to skip to the next. Turn on **Stop GNOME banners** so they pop up only in the Island; they still stay in the notification list under the clock, and clearing one in the Island clears it there too. |
-| Copy & Go | Recognises copied links, emails and phone numbers and offers **Open**, **Write**, **Call / Message / New contact**, or **Search / Translate**. Passwords are shown as dots. |
+| Copy & Go | Recognises copied links, emails and phone numbers and offers **Open**, **Write**, **Call / Message / New contact**, or **Search / Translate**. Text that looks like a password is shown as dots, with no Search button; passwords copied from a password manager get no card at all. |
 | Smart suggestions | Action buttons for whatever you just copied. |
 | Volume / brightness | Replaces GNOME's OSD pop-up. |
 | Charging | Shows "Charging" and the battery level. |
@@ -34,11 +34,10 @@ Size, roundness, animation speed, hover delays, how long each pop-out stays, Do 
 
 ## Install
 
-You need `git` and GNOME's `glib-compile-schemas` (installed with GNOME).
+You need GNOME's `glib-compile-schemas` (installed with GNOME).
 
 ```sh
-git clone https://github.com/GITHUB_USER/custom-island.git
-cd custom-island
+cd CustomIsland-for-laptop
 ./install.sh
 ```
 
@@ -104,7 +103,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 - `extension.js` adds the island to the shell when the extension is enabled and rebuilds it when a layout setting changes.
 - `island.js` is the island: a black pill that springs between "views" (clock, compact media, full player, volume, notification, charging, copy card).
 - Media comes from MPRIS over D-Bus (`mpris.js`). Notifications come from GNOME's message tray, whose own banners are hidden while the island is running (optional).
-- Copy suggestions watch the clipboard through GNOME Shell's selection API. Copied text is only kept in memory long enough to show the card; nothing is saved or sent anywhere.
+- Copy suggestions watch the clipboard through GNOME Shell's selection API. Copied text is only kept in memory long enough to show the card; nothing is saved. If PhoneLink's receiver is running (`$XDG_RUNTIME_DIR/phone-notify.sock`), copies are passed to it for clipboard sync with your phone, except passwords and text that looks like one.
 
 | File | Purpose |
 |---|---|
@@ -129,8 +128,8 @@ This creates `custom-island@hemanth.shell-extension.zip`. Install it with `gnome
 
 ## Related
 
-- [Notify Bridge](https://github.com/GITHUB_USER/notify-bridge): your Android phone's notifications on the PC over Bluetooth. They appear in the island like any other notification.
-- [Island for Android](https://github.com/GITHUB_USER/island-app): the same idea on your phone, around the front camera.
+- [PhoneLink](../PhoneLink): your Android phone's notifications on the PC over Bluetooth. They appear in the island like any other notification.
+- [Island for Android](../IslandApp): the same idea on your phone, around the front camera.
 
 ## License
 

@@ -2,15 +2,16 @@
 .ci-island {
   /* Origin Island dark glass: a deep, mostly opaque body (so what's behind
      never competes with the text), lighter at the top like frosted glass,
-     a hairline rim and a soft shadow for depth. */
+     a hairline rim and a soft shadow for depth.
+     St reads one box-shadow only. The old "outer, inset" pair was read as this
+     single top glow, plus two "excess values" warnings in the journal on every redraw. */
   background-gradient-direction: vertical;
   background-gradient-start: rgba(30, 30, 36, 0.94);
   background-gradient-end: rgba(4, 4, 6, 0.97);
   color: #ffffff;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45),
-              inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 8px 24px rgba(255, 255, 255, 0.12);
 }
 
 .ci-view { spacing: 10px; }
