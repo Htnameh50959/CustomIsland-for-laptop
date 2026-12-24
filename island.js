@@ -431,8 +431,12 @@ class Island extends St.Widget {
         const gap = Math.max(0, CONFIG.NOTIF_GAP | 0);
         const v = new St.BoxLayout({
             style_class: 'ci-view',
-            style: `padding: ${14 + gap}px ${18 + gap}px; spacing: 14px;`,
+            style: `padding: ${14 + gap}px ${18 + gap}px;`, vertical: true,
         });
+        const top = new St.BoxLayout({style: 'spacing: 14px;'});
+        // A horizontal box asks for its height before it knows its width, so a title that
+        // wraps was placed as if it were one line: space above it, none below.
+        v.request_mode = top.request_mode = Clutter.RequestMode.HEIGHT_FOR_WIDTH;
         // Sender's picture with the app's icon on its corner (or just the app icon).
         this._notifIcon = new St.Icon({icon_size: 40});
         this._notifBadge = new St.Icon({style_class: 'ci-notif-badge', icon_size: 16, visible: false});
@@ -444,7 +448,10 @@ class Island extends St.Widget {
         this._notifIcon.set({x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START});
         iconBox.add_child(this._notifBadge);
         this._notifBadge.set({x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.END});
-        const text = new St.BoxLayout({vertical: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        // Centred by the stretching space above and below. ActorAlign.CENTER would centre
+        // the height the text has before it wraps.
+        const text = new St.BoxLayout({vertical: true, x_expand: true});
+        text.add_child(new St.Widget({y_expand: true}));
         this._notifApp = this._label('ci-notif-app');
         this._notifTitle = this._wrapLabel('ci-notif-title');
         this._notifBody = this._wrapLabel('ci-notif-body');
@@ -463,15 +470,17 @@ class Island extends St.Widget {
             this._endActivity();
         });
         text.add_child(this._notifLink);
+        text.add_child(new St.Widget({y_expand: true}));
         // the notification's own buttons ("Reply", "Mark as read", "Snooze"…)
-        this._notifActions = new St.BoxLayout({style_class: 'ci-notif-actions', visible: false});
-        text.add_child(this._notifActions);
-        v.add_child(iconBox);
-        v.add_child(text);
+        this._notifActions = new St.BoxLayout({style_class: 'ci-notif-actions', vertical: true, visible: false});
+        top.add_child(iconBox);
+        top.add_child(text);
         const close = this._closeButton();
         this._notifClose = close;
         close.y_align = Clutter.ActorAlign.START;
-        v.add_child(close);
+        top.add_child(close);
+        v.add_child(top);
+        v.add_child(this._notifActions); // below it all, so they have the whole width
         return v;
     }
 
@@ -616,11 +625,38 @@ class Island extends St.Widget {
             this._naturalWidth(this._notifApp),
             this._naturalWidth(this._notifTitle),
             this._naturalWidth(this._notifBody),
-            this._naturalWidth(this._notifLink),
-            this._notifActions.visible ? this._naturalWidth(this._notifActions) : 0
+            this._naturalWidth(this._notifLink)
         );
-        const chrome = 36 + this._naturalWidth(this._notifClose) + 46 + 2 * 14;
-        this._setContentWidth('notif', chrome + text, 220, CONFIG.NOTIF_WIDTH);
+        const beside = this._naturalWidth(this._notifClose) + 46 + 2 * 14;
+        const actions = this._notifActions.visible ? this._naturalWidth(this._notifActions) : 0;
+        this._setContentWidth('notif', this._notifPadding() + Math.max(beside + text, actions), 220, CONFIG.NOTIF_WIDTH);
+    }
+
+    _notifPadding() {
+        return 2 * (18 + Math.max(0, CONFIG.NOTIF_GAP | 0));
+    }
+
+    // As many buttons to a line as fit with their whole label; the rest go below.
+    _placeActions(buttons) {
+        const room = this._maxWidth(CONFIG.NOTIF_WIDTH) - this._notifPadding();
+        const gap = 8;
+        let row = null, used = 0;
+        for (const b of buttons) {
+            // measured on the island, where the stylesheet applies
+            this._notifActions.add_child(b);
+            const width = this._naturalWidth(b);
+            b.x_expand = true; // a line of buttons fills the card
+            this._notifActions.remove_child(b);
+            if (!row || used + gap + width > room) {
+                row = new St.BoxLayout({style: `spacing: ${gap}px;`});
+                this._notifActions.add_child(row);
+                used = width;
+            } else {
+                used += gap + width;
+            }
+            row.add_child(b);
+        }
+        this._notifActions.visible = buttons.length > 0;
     }
 
     _fitLink() {
@@ -1496,7 +1532,7 @@ class Island extends St.Widget {
         if (this._notifPrompt) {
             // just its own answers; the last one ("Accept") is the main button
             const own = (n.actions ?? []).slice(0, 3);
-            own.forEach((action, i) => {
+            this._placeActions(own.map((action, i) => {
                 const b = new St.Button({
                     style_class: i === own.length - 1 ? 'ci-notif-action ci-notif-action-primary' : 'ci-notif-action',
                     can_focus: true, label: action.label,
@@ -1509,11 +1545,11 @@ class Island extends St.Widget {
                     }
                     this._endActivity(400);
                 });
-                this._notifActions.add_child(b);
-            });
-            this._notifActions.visible = own.length > 0;
+                return b;
+            }));
             return;
         }
+        const buttons = [];
         const button = (label, primary, run) => {
             const b = new St.Button({
                 style_class: primary ? 'ci-notif-action ci-notif-action-primary' : 'ci-notif-action',
@@ -1526,24 +1562,31 @@ class Island extends St.Widget {
                     console.warn(`[custom-island] ${label}: ${e.message}`);
                 }
             });
-            this._notifActions.add_child(b);
+            buttons.push(b);
         };
         const alive = !this._notifGone;
+        // An app's own "Dismiss" or "Open on phone" does what our Clear or Open would.
+        const own = alive ? (n.actions ?? []).slice(0, 2) : [];
+        const opens = a => /^open( on phone)?$/i.test(a.label.trim());
+        const clears = a => /^(dismiss|clear)$/i.test(a.label.trim());
         if (alive) {
-            for (const action of (n.actions ?? []).slice(0, 2)) {
-                button(action.label, false, () => {
+            for (const action of own) {
+                button(action.label, opens(action), () => {
                     action.activate();
                     this._endActivity(650);
                 });
             }
         }
-        button('Clear', false, () => {
-            if (alive && !this._liveNotification)
-                n.destroy();
-            this._endActivity();
-        });
-        button('Open', true, () => this._openNotification());
-        this._notifActions.visible = true;
+        if (!own.some(clears)) {
+            button('Clear', false, () => {
+                if (alive && !this._liveNotification)
+                    n.destroy();
+                this._endActivity();
+            });
+        }
+        if (!own.some(opens))
+            button('Open', true, () => this._openNotification());
+        this._placeActions(buttons);
     }
 
     _expandNotification() {
