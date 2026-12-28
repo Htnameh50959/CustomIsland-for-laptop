@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../App.props" />
+  <PropertyGroup>
+    <AssemblyName>Island</AssemblyName><RootNamespace>IslandApp</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon><Description>Island</Description><Product>Island</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="app.ico" />
+    <ProjectReference Include="../WinCommon/WinCommon.csproj" />
+    <ProjectReference Include="../Island.Core/Island.Core.csproj" />
+    <PackageReference Include="System.Management" Version="10.*" />
+  </ItemGroup>
+</Project>

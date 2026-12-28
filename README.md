@@ -4,6 +4,8 @@ A Dynamic-Island-style pill for the GNOME Shell top bar. Music, notifications, v
 
 Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer).
 
+**On Windows:** download `Island.exe` from the [releases page](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases); see [windows/](windows/). The rest of this page is about the GNOME version.
+
 ## What it does
 
 | Feature | What it does |
