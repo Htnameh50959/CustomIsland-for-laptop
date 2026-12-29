@@ -6,7 +6,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="app.ico" />
+    <EmbeddedResource Include="icons.txt" LogicalName="icons.txt" />
     <ProjectReference Include="../WinCommon/WinCommon.csproj" />
+    <ProjectReference Include="../Adw/Adw.csproj" />
     <ProjectReference Include="../Island.Core/Island.Core.csproj" />
     <PackageReference Include="System.Management" Version="10.*" />
   </ItemGroup>

@@ -2,9 +2,10 @@ name: looks (temporary)
 on:
   push:
     branches: [windows-same-look]
-    paths: [".github/looks/**", ".github/workflows/looks.yml"]
+    paths: ["windows/src/**", ".github/looks/**", ".github/workflows/looks.yml"]
 jobs:
   linux:
+    if: contains(github.event.head_commit.message, '[linux]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -33,3 +34,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: linux, path: /tmp/linux}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: "10.0.x"}
+      - run: dotnet build windows/src/Island/Island.csproj -c Release -v q -p:PublishSingleFile=false -o out
+      - shell: powershell
+        run: ./.github/looks/windows.ps1 (Resolve-Path out/Island.exe) "$env:RUNNER_TEMP\shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: windows, path: "${{ runner.temp }}/shots"}

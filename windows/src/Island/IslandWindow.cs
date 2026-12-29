@@ -134,7 +134,7 @@ public sealed class IslandWindow : Window
         _media.Changed += (np, art, isNew) => Dispatcher.BeginInvoke(() => OnMedia(np, art, isNew));
         _notes.Added += n => Dispatcher.BeginInvoke(() => OnNote(n));
         _notes.Removed += id => Dispatcher.BeginInvoke(() => { if (_queue.Remove(id) && _activity == "notif") EndNote(false); });
-        _bt.Changed += (name, on) => Dispatcher.BeginInvoke(() => { if (_s.Devices) ShowStatus("\uE702", name.Length > 0 ? name : "Bluetooth device", on ? "Connected" : "Disconnected", on); });
+        _bt.Changed += (name, on) => Dispatcher.BeginInvoke(() => { if (true) ShowStatus("\uE702", name.Length > 0 ? name : "Bluetooth device", on ? "Connected" : "Disconnected", on); });
         _bright.Changed += v => Dispatcher.BeginInvoke(() => { if (_s.Volume) ShowOsd("\uE706", "Brightness", v); });
         _bt.Start(); _bright.Start(); WatchVolume(); ListenForPhone();
         SystemEvents.PowerModeChanged += (_, _) => Dispatcher.BeginInvoke(CheckPower);
@@ -159,7 +159,7 @@ public sealed class IslandWindow : Window
         }
         else SetUsing(new Using(false, false, false, 0));
         var dnd = SystemState.DoNotDisturb();
-        if (_dnd != null && dnd != null && dnd != _dnd && _s.Devices) ShowStatus("\uE708", "Do not disturb", dnd == true ? "On" : "Off", dnd == true);
+        if (_dnd != null && dnd != null && dnd != _dnd && true) ShowStatus("\uE708", "Do not disturb", dnd == true ? "On" : "Off", dnd == true);
         _dnd = dnd;
         await _media.PollAsync();
         if (_s.Notifications) await _notes.PollAsync();

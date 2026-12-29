@@ -45,8 +45,7 @@ public sealed class MediaWatcher(Settings s)
         try
         {
             GlobalSystemMediaTransportControlsSession? best = null; bool bestPlays = false;
-            if (s.Media)
-                foreach (var x in _mgr.GetSessions())
+            foreach (var x in _mgr.GetSessions())
                 {
                     if (!MediaFilter.Show(x.SourceAppUserModelId, s.HideVideos, s.OnlyPlayers)) continue;
                     var info = x.GetPlaybackInfo();
