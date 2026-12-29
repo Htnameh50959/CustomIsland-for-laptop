@@ -142,7 +142,7 @@ public sealed partial class IslandWindow : Window
         Border Pill(double height, double left, double right, Box row) => new() { Height = height, Padding = new Thickness(left, 0, right, 0), Child = row };
 
         _idleClock = Text(10.5, weight: 700, figures: true); _idleClock.HorizontalAlignment = HorizontalAlignment.Center;
-        Add("idle", Replaces ? new Border { Height = h, Padding = new Thickness(18, 0, 18, 0), Child = _idleClock } : new Border { Width = _s.IdleWidth > 0 ? _s.IdleWidth : h, Height = h });
+        Add("idle", Replaces ? new Border { Height = h, Padding = new Thickness(8, 0, 8, 0), Child = _idleClock } : new Border { Width = _s.IdleWidth > 0 ? _s.IdleWidth : h, Height = h });
 
         _artSmall = Art(Math.Max(4, h - 8), 6); _compactClock = Text(10.5, weight: 700, figures: true); _compactClock.HorizontalAlignment = HorizontalAlignment.Center; _barsSmall = new Bars(4, Math.Round(h * .55));
         if (InBar && !Replaces) _compactClock.Visibility = Visibility.Collapsed;     // the clock is right next to it

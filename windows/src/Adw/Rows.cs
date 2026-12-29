@@ -30,7 +30,7 @@ public class Row : ContentControl
 
     public Row(string title, string subtitle = "")
     {
-        Title = title; Subtitle = subtitle; Content = Line; IsTabStop = true;
+        Title = title; Subtitle = subtitle; Content = Line; IsTabStop = true; SetResourceReference(StyleProperty, typeof(Row));      // the kinds of rows don't inherit it
         AutomationProperties.SetName(this, title); if (subtitle.Length > 0) AutomationProperties.SetHelpText(this, subtitle);
         MouseLeftButtonUp += (_, e) => { if (Activatable && !e.Handled) { e.Handled = true; Focus(); Activate(); } };
         KeyDown += (_, e) => { if (Activatable && e.OriginalSource == this && e.Key is Key.Space or Key.Enter) { e.Handled = true; Activate(); } };
@@ -143,7 +143,7 @@ public sealed class ComboRow : Row
         {
             int me = i; var tick = new Icon("object-select") { Margin = new Thickness(6, 0, 0, 0), Visibility = i == _at ? Visibility.Visible : Visibility.Hidden };
             var line = new DockPanel(); DockPanel.SetDock(tick, Dock.Right); line.Children.Add(tick); line.Children.Add(new TextBlock { Text = _all[i], FontSize = Look.Size, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center });
-            var b = new Button { Content = line, Padding = new Thickness(12, 9, 12, 9), MinHeight = 0 }.Styled("flat"); AutomationProperties.SetName(b, _all[i]);
+            var b = new Button { Content = line, Padding = new Thickness(12, 9, 12, 9), MinHeight = 0, HorizontalContentAlignment = HorizontalAlignment.Stretch }.Styled("flat"); AutomationProperties.SetName(b, _all[i]);
             b.Click += (_, _) => { _open!.IsOpen = false; if (me != _at) { At = me; _set(me); } };
             items.Add(b); list.Children.Add(b);
         }

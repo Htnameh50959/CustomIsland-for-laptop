@@ -13,7 +13,7 @@
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ButtonBase">
       <a:Round Max="{Binding Path=(a:Look.Radius), RelativeSource={RelativeSource TemplatedParent}}" Background="{TemplateBinding Background}">
         <Grid><a:Round x:Name="Over" Max="{Binding Path=(a:Look.Radius), RelativeSource={RelativeSource TemplatedParent}}" Background="{DynamicResource adw.fg05}" Opacity="0"/>
-          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/></Grid>
       </a:Round>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Over" Property="Opacity" Value="1"/></Trigger>
