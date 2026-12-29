@@ -1,10 +1,13 @@
 # Custom Island
 
+## [⬇ Download for Windows: Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe)
+
+For Windows 10 and 11. Open it to install Island as an app. [More about the Windows version](windows/README.md). The rest of this page is about the GNOME version for Linux.
+
 A Dynamic-Island-style pill for the GNOME Shell top bar. Music, notifications, volume, charging and things you copy pop out of it, then it shrinks back out of the way.
 
 Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer).
 
-**On Windows:** download `Island-Setup.exe` from the [releases page](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases); see [windows/](windows/). The rest of this page is about the GNOME version.
 
 ## What it does
 
