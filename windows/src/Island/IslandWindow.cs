@@ -48,7 +48,7 @@ public sealed partial class IslandWindow : Window
     Grid _track = null!, _osdTrack = null!, _noteButtons = null!;
     Bars _barsSmall = null!, _barsBig = null!;
     Button _prev = null!, _play = null!, _next = null!, _noteLink = null!, _noteClose = null!, _linkClose = null!;
-    Box _controls = null!, _linkButtons = null!;
+    Box _controls = null!, _linkButtons = null!, _cardUnder = null!;
     Icon _osdIcon = null!, _xferIcon = null!, _statusIcon = null!, _linkIcon = null!, _mic = null!, _cam = null!, _hot = null!, _cardIcon = null!;
     double _trackW;
     bool _noteOpen;
@@ -168,7 +168,7 @@ public sealed partial class IslandWindow : Window
         _cardIcon = Icon("go-up", 20); _cardDisc = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(20), Background = Blue, VerticalAlignment = VerticalAlignment.Center, Child = _cardIcon }; _cardIcon.HorizontalAlignment = HorizontalAlignment.Center; _cardIcon.VerticalAlignment = VerticalAlignment.Center;
         _cardTitle = Text(10.5, weight: 700); _cardSize = Text(10, "#A1A1A6"); _cardPercent = Text(11.5, weight: 700); _cardSpeed = Text(8.5, "#8E8E93", figures: true); _cardLeft = Text(8.5, "#8E8E93", figures: true);
         var cardWords = new Box(true, 0, _cardTitle, _cardSize) { VerticalAlignment = VerticalAlignment.Center }; (var cardTrack, _cardFill) = Track(280);
-        Add("transfercard", Pad(new Box(true, 10, new Box(false, 14, _cardDisc, cardWords, _cardPercent) { Fill = cardWords }, cardTrack, new Box(false, 0, _cardSpeed, _cardLeft) { Fill = _cardSpeed }), 20, 16, 20, 14)); _views["transfercard"].Width = 320;
+        Add("transfercard", Pad(new Box(true, 10, new Box(false, 14, _cardDisc, cardWords, _cardPercent) { Fill = cardWords }, cardTrack, _cardUnder = new Box(false, 0, _cardSpeed, _cardLeft) { Fill = _cardSpeed }), 20, 16, 20, 14)); _views["transfercard"].Width = 320;
 
         _statusIcon = Icon("bluetooth-active", 16); _statusTitle = Text(10, weight: 600); _statusValue = Text(10, weight: 600); _statusValue.HorizontalAlignment = HorizontalAlignment.Right;
         Add("status", Pill(h + 8, 12, 16, new Box(false, 10, _statusIcon, _statusTitle, new Border { Width = 28 }, _statusValue) { Fill = _statusValue }));
@@ -414,9 +414,9 @@ public sealed partial class IslandWindow : Window
         var batch = $"{sending} {peer} {count} {total}"; if (batch != _batch || done < _batchDone) (_batch, _batchAt, _batchDone) = (batch, Now, done);
         double secs = (Now - _batchAt) / 1000, moved = done - _batchDone;
         _cardIcon.Kind = _xferIcon.Kind; _cardDisc.Background = failed ? Red : finished ? Hex("#248A3D") : Blue; _cardPercent.Text = _xferPercent.Text;
-        _cardTitle.Text = finished ? _xferLabel.Text : $"{(sending ? "Sending to" : "Receiving from")} {(peer.Length > 0 ? peer : "phone")}";
+        _cardTitle.Text = finished ? $"{(failed ? "Not " : "")}{(sending ? "Sent to" : "Received from")} {(peer.Length > 0 ? peer : "phone")}" : $"{(sending ? "Sending to" : "Receiving from")} {(peer.Length > 0 ? peer : "phone")}";
         _cardSize.Text = $"{(count > 1 ? $"{count} files" : "1 file")} · {(finished && !failed ? Say.Size(total) : $"{Say.Size(done)} of {Say.Size(total)}")}";
-        _cardSpeed.Text = _xferSpeed.Text; _cardLeft.Text = !finished && secs > .8 && moved > 0 ? Say.Left((total - done) * secs / moved) : "";
+        _cardUnder.Visibility = finished ? Visibility.Collapsed : Visibility.Visible; _cardSpeed.Text = _xferSpeed.Text; _cardLeft.Text = !finished && secs > .8 && moved > 0 ? Say.Left((total - done) * secs / moved) : "";
         _cardFill.Background = _xferFill.Background; Slide(_cardFill, 280 * (finished && !failed ? 1 : part), _view == "transfercard" ? 400 : 0);
 
         _stalled.Stop(); _underway = finished ? null : part; if (!finished && !_demo) _stalled.Start();

@@ -4,7 +4,7 @@ A Dynamic-Island-style pill for the GNOME Shell top bar. Music, notifications, v
 
 Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer).
 
-**On Windows:** download `Island.exe` from the [releases page](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases); see [windows/](windows/). The rest of this page is about the GNOME version.
+**On Windows:** download `Island-Setup.exe` from the [releases page](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases); see [windows/](windows/). The rest of this page is about the GNOME version.
 
 ## What it does
 
@@ -15,6 +15,8 @@ Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer)
 | Navigation | Maps / navigation notifications stay until the route ends. |
 | Call status | Phone / call notifications stay on the island while the call is active. |
 | Notifications | Show the sender's picture with the app's icon on its corner. Click to expand (Clear, Open and the app's own buttons), click again to open the app; right-click for the controls. Notifications that arrive together wait their turn ("· 2 MORE"); scroll over the island to skip to the next. Turn on **Stop GNOME banners** so they pop up only in the Island; they still stay in the notification list under the clock, and clearing one in the Island clears it there too. |
+| Questions with buttons | An urgent notification with buttons (PhoneLink's "wants to send you a file") opens at once and stays until you answer, close it or its app takes it back: over other cards, in Do Not Disturb, in front of a fullscreen app, and again after unlocking. Super+N takes the keyboard to its buttons. On the lock screen itself GNOME doesn't run the island. |
+| File transfers | PhoneLink's transfers, with a thin blue line while something else is showing. Hover for size, speed and time left. |
 | Copy & Go | Recognises copied links, emails and phone numbers and offers **Open**, **Write**, **Call / Message / New contact**, or **Search / Translate**. Text that looks like a password is shown as dots, with no Search button; passwords copied from a password manager get no card at all. |
 | Smart suggestions | Action buttons for whatever you just copied. |
 | Volume / brightness | Replaces GNOME's OSD pop-up. |
@@ -31,6 +33,8 @@ Pick in **Settings → Look → Position**:
 | Float below the top bar | A floating pill centred under the bar. It hides when there's nothing to show. |
 | Next to the date and time | Inside the top bar, left or right of the clock (your choice, with adjustable spacing). |
 | In place of the date and time | Inside the top bar, covering the clock. Click it to open the calendar. |
+
+With GNOME's **Reduce animation** on, the island changes without moving.
 
 Size, roundness, animation speed, hover delays, how long each pop-out stays, Do Not Disturb behaviour and more are all in the settings window.
 
@@ -118,6 +122,10 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 | `schemas/` | Settings schema |
 | `stylesheet.css` | Styles |
 | `install.sh` | Copies the extension into place, compiles the schema and enables it |
+
+## Tests
+
+`tests/shell.sh` runs the extension in a GNOME Shell of its own, asks questions with `notify-send`, answers them on the island and photographs every view. It changes the account it runs in, so it runs on GitHub (`.github/workflows/linux.yml`), not on your computer.
 
 ## Build a zip (for extensions.gnome.org)
 

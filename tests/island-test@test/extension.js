@@ -50,8 +50,8 @@ class Asked {
 }
 const send = (...args) => Gio.Subprocess.new(['notify-send', ...args], Gio.SubprocessFlags.NONE);
 // from one program: GNOME puts these under one app
-const notify = (title, urgency = 1, actions = []) => new Promise(r => Gio.DBus.session.call('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
-    new GLib.Variant('(susssasa{sv}i)', ['One app', 0, 'phone', title, 'text', actions, {urgency: new GLib.Variant('y', urgency)}, -1]), null, 0, -1, null, (c, res) => r(c.call_finish(res).deepUnpack()[0])));
+const notify = (title, urgency = 1, actions = [], replaces = 0) => new Promise(r => Gio.DBus.session.call('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
+    new GLib.Variant('(susssasa{sv}i)', ['One app', replaces, 'phone', title, 'text', actions, {urgency: new GLib.Variant('y', urgency)}, -1]), null, 0, -1, null, (c, res) => r(c.call_finish(res).deepUnpack()[0])));
 const close = id => Gio.DBus.session.call('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'CloseNotification', new GLib.Variant('(u)', [id]), null, 0, -1, null, null);
 
 // -------------------------------------------------- what's on the island --
@@ -277,7 +277,7 @@ async function others() {
     await test('changed', async () => {
         const id = await notify('Before');
         await until(() => isl()._current === 'notif');
-        send('-r', `${id}`, '--app-name', 'One app', 'After', 'text');
+        await notify('After', 1, [], id);
         check(await until(() => isl()._notifTitle.text === 'After'), 'a notification that its app changes is changed on the island');
         close(id);
     });
@@ -362,7 +362,8 @@ async function motion() {
         s.inhibit_animations();
         await wait(1000);
         const still = await track(() => isl().showOsd(themed('audio-volume-high-symbolic'), null, 0.4, 1));
-        check(still.length <= 1, `with reduced animation it doesn't move (${still.length} step)`);
+        const places = new Set(still.map(x => x[1]));
+        check(places.size <= 1, `with reduced animation it doesn't move (${places.size} step)`);
         s.uninhibit_animations();
     });
 }
@@ -404,6 +405,7 @@ async function looks() {
     await take('notif-open');
     await end();
     const p = isl()._privacy;
+    p._poll = () => {};
     p.micActive = p.cameraActive = p.hotspotOn = true;
     p.hotspotClients = 2;
     isl()._render();

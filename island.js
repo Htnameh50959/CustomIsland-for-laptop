@@ -427,13 +427,14 @@ class Island extends St.Widget {
         // handler would force a second layout pass every frame
         this._trackW = this._px(80);
         this._elapsed = this._label('ci-time');
-        this._remaining = this._label('ci-time ci-time-left'); // text-align: right
+        this._remaining = this._label('ci-time', {x_align: Clutter.ActorAlign.END});
+        this._remainingBox = new St.Bin({child: this._remaining});
         this._track = new St.Widget({style_class: 'ci-track', width: this._trackW, y_align: Clutter.ActorAlign.CENTER});
         this._fill = new St.Widget({style_class: 'ci-fill', width: 0});
         this._track.add_child(this._fill);
         prog.add_child(this._elapsed);
         prog.add_child(this._track);
-        prog.add_child(this._remaining);
+        prog.add_child(this._remainingBox);
 
         // controls
         const ctl = new St.BoxLayout({style_class: 'ci-controls', x_align: Clutter.ActorAlign.CENTER});
@@ -673,7 +674,7 @@ class Island extends St.Widget {
         // 44 fits "-59:59"; an hour or more needs more, or it ended in "…"
         const long = (this._player?.length ?? 0) >= 3600e6;
         const time = this._px(long ? 60 : 44);
-        this._elapsed.width = this._remaining.width = time;
+        this._elapsed.width = this._remainingBox.width = time;
         const sides = this._px(40);
         const header = sides + this._naturalWidth(this._artBig) + this._px(28) + text +
             this._naturalWidth(this._barsBig.actor);
@@ -1148,10 +1149,14 @@ class Island extends St.Widget {
             {sortGroup: CtrlAltTab.SortGroup.TOP, focusCallback: () => this._focusByKey()});
         this._setKey(() => this._focusByKey());
         this.connect('key-press-event', (_a, event) => {
-            if (!this._grab || event.get_key_symbol() !== Clutter.KEY_Escape)
+            if (!this._grab)
                 return Clutter.EVENT_PROPAGATE;
-            this._releaseKeys();
-            return Clutter.EVENT_STOP;
+            if (event.get_key_symbol() === Clutter.KEY_Escape) {
+                this._releaseKeys();
+                return Clutter.EVENT_STOP;
+            }
+            return global.focus_manager.navigate_from_event(event)
+                ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
         });
     }
 
@@ -1539,7 +1544,7 @@ class Island extends St.Widget {
         const track = new St.Widget({style_class: 'ci-track', width: this._px(280)});
         this._cardFill = new St.Widget({style_class: 'ci-fill', width: 0});
         track.add_child(this._cardFill);
-        const under = new St.BoxLayout();
+        const under = this._cardUnder = new St.BoxLayout();
         this._cardSpeed = this._label('ci-time', {x_expand: true});
         this._cardLeft = this._label('ci-time');
         under.add_child(this._cardSpeed);
@@ -1564,12 +1569,15 @@ class Island extends St.Widget {
         const peer = t.peer || 'phone';
         this._cardIcon.icon_name = this._xferIcon.icon_name;
         this._cardDisc.set_style(`background-color: ${t.failed ? '#ff453a' : t.finished ? '#248a3d' : '#0a84ff'};`);
-        this._cardTitle.text = t.finished ? this._xferLabel.text : `${sending ? 'Sending to' : 'Receiving from'} ${peer}`;
+        this._cardTitle.text = t.finished
+            ? `${t.failed ? 'Not ' : ''}${sending ? 'Sent to' : 'Received from'} ${peer}`
+            : `${sending ? 'Sending to' : 'Receiving from'} ${peer}`;
         this._cardSize.text = [t.files > 1 ? `${t.files} files` : '1 file',
             t.finished && !t.failed ? fmtSize(t.total) : `${fmtSize(t.done)} of ${fmtSize(t.total)}`].join(' · ');
         this._cardPercent.text = this._xferPercent.text;
         this._cardSpeed.text = t.paused ? 'Paused' : t.finished ? '' : t.speed || '';
         this._cardLeft.text = left;
+        this._cardUnder.visible = !t.finished;
         this._cardFill.set_style(t.failed ? 'background-color: #ff453a;' : t.finished ? 'background-color: #30d158;' : '');
         this._cardFill.ease({
             width: Math.round(this._px(280) * (t.finished && !t.failed ? 1 : frac)),
