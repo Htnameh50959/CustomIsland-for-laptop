@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: {dotnet-version: "10.0.x"}
-      - run: dotnet build windows/src/Island/Island.csproj -c Release -v q -p:PublishSingleFile=false -o out
+      - run: dotnet build windows/src/Island/Island.csproj -c Release -v q -o out
       - shell: powershell
         run: ./.github/looks/windows.ps1 (Resolve-Path out/Island.exe) "$env:RUNNER_TEMP\shots"
       - uses: actions/upload-artifact@v4

@@ -43,8 +43,9 @@ public static partial class CopyAndGo
     static string Normalise(string t) => t.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + t : t;
     static string Pretty(string url)
     {
-        var s = Regex.Replace(url, @"^https?://(www\.)?", "", RegexOptions.IgnoreCase).TrimEnd('/');
-        return s.Length > 60 ? Cut(s, 59) + "…" : s;
+        if (url.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)) return url[7..];
+        var s = Regex.Replace(url, @"^https?://(www\.)?", "", RegexOptions.IgnoreCase);
+        return Regex.Replace(Regex.Replace(s, "[?#].*$", ""), "/$", "");
     }
 
     /// <summary>The first web link in a notification.</summary>
@@ -63,54 +64,108 @@ public static partial class CopyAndGo
     [GeneratedRegex(@"\s+")] private static partial Regex Spaces();
 }
 
-public sealed record Note(uint Id, string App, string Title, string Body, string? AppId = null, object? Icon = null)
+public sealed partial record Note(uint Id, string App, string Title, string Body, string? AppId = null, object? Icon = null)
 {
     public string? Link { get; } = CopyAndGo.FindLink(Title + " " + Body);
+    /// <summary>TIMER, NAVIGATION or CALL: something that's going on and stays until it's over. Null for a message.</summary>
+    public string? Live { get; } = Classify(App, Title, Body);
+
+    static string? Classify(string app, string title, string body)
+    {
+        app = OnPhone().Replace(app.ToLowerInvariant(), "").Trim(); var text = $"{app} {title} {body}".ToLowerInvariant();
+        if (TimerText().IsMatch(text) || TimerApp().IsMatch(app)) return "TIMER";
+        if (WayText().IsMatch(text) || WayApp().IsMatch(app)) return "NAVIGATION";
+        if (CallText().IsMatch(text) || CallApp().IsMatch(app)) return "CALL";
+        return null;
+    }
+    [GeneratedRegex(@"\s*\(phone\)\s*$")] private static partial Regex OnPhone();
+    [GeneratedRegex(@"\b(timer|stopwatch|countdown|alarm)\b")] private static partial Regex TimerText();
+    [GeneratedRegex(@"\b(clock|timers?)\b")] private static partial Regex TimerApp();
+    [GeneratedRegex(@"\b(navigation|navigating|route|turn left|turn right|arriving|destination)\b")] private static partial Regex WayText();
+    [GeneratedRegex(@"\b(maps?|waze|navigation)\b")] private static partial Regex WayApp();
+    [GeneratedRegex(@"\b(incoming call|ongoing call|in call|call in progress|calling|ringing)\b")] private static partial Regex CallText();
+    [GeneratedRegex(@"^(phone|calls?|dialer|telecom|phone services)$")] private static partial Regex CallApp();
 }
 
-/// <summary>Which notification is on the island, for how long, and which ones wait.</summary>
+public enum Arrival { Shows, Replaces, Waits }
+
+/// <summary>Which notification is on the island, for how long, and which ones wait. As in island.js. Times are in milliseconds.</summary>
 public sealed class NoteQueue
 {
-    public const int MaxWaiting = 20, MinRead = 1800;
+    public const int MaxWaiting = 20, MinRead = 1800, LiveMs = 4500;
     readonly List<Note> _waiting = [];
     public Note? Current { get; private set; }
+    /// <summary>It was dismissed elsewhere while it's on the island.</summary>
+    public bool Gone { get; private set; }
+    public double ShownAt { get; private set; }
+    public int Burst { get; private set; }
     public int Waiting => _waiting.Count;
 
-    /// <summary>True when it should be shown now; otherwise it waits its turn.</summary>
-    public bool Add(Note n)
+    void Put(Note n, double now) { Current = n; Gone = false; ShownAt = now; }
+
+    /// <summary>For later: while a full-screen app is in front.</summary>
+    public void Hold(Note n)
     {
-        if (Current == null) { Current = n; return true; }
+        if (_waiting.Any(w => w.Id == n.Id)) return;
         _waiting.Add(n);
         if (_waiting.Count > MaxWaiting) _waiting.RemoveAt(0);
-        return false;
     }
 
-    /// <summary>Goes on to the next one. More than three waiting: only the newest, with how many there were.</summary>
-    public (Note? Note, int Skipped) Next()
+    /// <summary>A newer one takes over at once, but one that only just appeared is read first.</summary>
+    public Arrival Arrive(Note n, double now)
     {
-        if (_waiting.Count == 0) { Current = null; return (null, 0); }
-        if (_waiting.Count > 3)
+        if (Current is { } c)
         {
-            int n = _waiting.Count;
-            Current = _waiting[^1]; _waiting.Clear();
-            return (Current, n);
+            if (c.Live == null && now - ShownAt < MinRead) { Hold(n); return Arrival.Waits; }
+            if (c.Live != null && !Gone) Hold(c);       // a call or timer that's still going comes back afterwards
         }
-        Current = _waiting[0]; _waiting.RemoveAt(0);
-        return (Current, 0);
+        bool replaces = Current != null;
+        Burst = 1; Put(n, now);
+        return replaces ? Arrival.Replaces : Arrival.Shows;
     }
 
-    /// <summary>It was dismissed elsewhere. True when it was the one on screen.</summary>
+    /// <summary>Something else needs the island for a moment: this one is shown again afterwards.</summary>
+    public void SetAside() { if (Current is { } c && !Gone) Hold(c); Current = null; }
+    public void End() => Current = null;
+
+    /// <summary>The next one. More than three waiting: only the newest, with how many there were.</summary>
+    public Note? Next(double now)
+    {
+        if (_waiting.Count == 0) return null;
+        bool pile = _waiting.Count > 3; var n = pile ? _waiting[^1] : _waiting[0];
+        Burst = pile ? _waiting.Count : 1;
+        if (pile) _waiting.Clear(); else _waiting.RemoveAt(0);
+        Put(n, now);
+        return n;
+    }
+
+    /// <summary>It was dismissed elsewhere. True when the one on the island is over with that: a call that ended.</summary>
     public bool Remove(uint id)
     {
         _waiting.RemoveAll(w => w.Id == id);
-        return Current?.Id == id;
+        if (Current?.Id != id) return false;
+        Gone = true;
+        return Current.Live != null;
     }
 
     public void Clear() { _waiting.Clear(); Current = null; }
 
-    /// <summary>Longer text stays longer; if others wait, three seconds.</summary>
-    public static int ShowFor(Note n, int baseMs, bool othersWait) =>
-        othersWait ? Math.Max(MinRead, Math.Min(baseMs, 3000)) : Math.Min(baseMs + Math.Max(0, n.Title.Length + n.Body.Length - 60) * 45, Math.Max(baseMs, 14000));
+    /// <summary>Longer text stays longer, at most 14 s; if others wait, three seconds.</summary>
+    public int ShowFor(int baseMs)
+    {
+        if (Current is not { } n) return baseMs;
+        int ms = Math.Min(baseMs + Math.Max(0, n.Title.Length + n.Body.Length - 60) * 45, 14000);
+        if (Waiting > 0) ms = Math.Min(ms, 3000);
+        return n.Live != null ? Math.Max(ms, LiveMs) : ms;
+    }
+
+    /// <summary>MESSAGES  ·  2 MORE</summary>
+    public string Heading()
+    {
+        var what = Current?.Live is { } live ? "LIVE · " + live : (Current?.App ?? "").ToUpperInvariant();
+        var more = Waiting > 0 ? $"{Waiting} MORE" : Burst > 1 ? $"{Burst} NEW" : "";
+        return string.Join("  ·  ", new[] { what, more }.Where(x => x.Length > 0));
+    }
 }
 
 public static class Motion
@@ -128,7 +183,7 @@ public static class Accent
         for (int i = 0; i + 3 < bgra.Length; i += 4)
         {
             int B = bgra[i], G = bgra[i + 1], R = bgra[i + 2], max = Math.Max(R, Math.Max(G, B)), min = Math.Min(R, Math.Min(G, B));
-            double w = max == 0 ? 0 : (double)(max - min) / max * max / 255 + 0.02;
+            double sat = max == 0 ? 0 : (double)(max - min) / max, w = sat * sat * max / 255 + 0.02;
             r += R * w; g += G * w; b += B * w; sum += w;
         }
         if (sum == 0) return (255, 255, 255);

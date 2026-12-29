@@ -1,116 +1,84 @@
+using System.Globalization;
 using System.IO;
-using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
 using System.Windows.Threading;
+using Adw;
 using Island.Core;
 using Microsoft.Win32;
 using WinCommon;
+using static IslandApp.Parts;
+using Icon = Adw.Icon;
 
 namespace IslandApp;
 
-sealed class SpringEase : EasingFunctionBase
+/// <summary>island.js for Windows: one pill that springs between views, with the same sizes, colours and timing.
+/// The window is a fixed, see-through area; only the pill inside it moves, and Windows passes clicks beside it through to what's behind.
+/// What it listens to is in IslandWindow.Sources.cs.</summary>
+public sealed partial class IslandWindow : Window
 {
-    public SpringEase() => EasingMode = EasingMode.EaseIn;
-    protected override double EaseInCore(double t) => Motion.Spring(t);
-    protected override Freezable CreateInstanceCore() => new SpringEase();
-}
+    const double AreaWidth = 720, AreaHeight = 620;
+    const int Live = NoteQueue.LiveMs;
 
-/// <summary>The pill at the top of the screen. The window is a fixed, see-through area; only the pill
-/// inside it moves, and Windows passes clicks beside it through to what's behind.</summary>
-public sealed class IslandWindow : Window
-{
-    const double Area = 640, AreaHeight = 460;
-    static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
-    static Brush Hex(string c) { var b = (Brush)new BrushConverter().ConvertFromString(c)!; b.Freeze(); return b; }
-    static readonly Brush Blue = Hex("#D90A84FF"), Green = Hex("#30D158"), Orange = Hex("#FF9F0A"), Red = Hex("#FF453A"), Sky = Hex("#64D2FF"),
-        Grey = Hex("#8E8E93"), Soft = Hex("#C7C7CC"), Dark = Hex("#2C2C2E"), Glass = Hex("#29FFFFFF"), GlassEdge = Hex("#38FFFFFF"), Track = Hex("#2EFFFFFF");
-
-    public event Action? OpenSettings;
     readonly Settings _s;
-    readonly Border _pill;
-    readonly Grid _stage = new() { ClipToBounds = true };
+    // pill: the shape; stage: the views, cut off at the pill's edge
+    readonly Grid _pill = new() { Width = 2, Height = 2, Opacity = 0, RenderTransformOrigin = new Point(.5, .5), RenderTransform = new ScaleTransform(1, 1) };
+    readonly Canvas _stage = new();
+    readonly Border _back = new() { Background = new LinearGradientBrush(Color.FromArgb(240, 30, 30, 36), Color.FromArgb(247, 4, 4, 6), 90) }, _rim = new() { BorderThickness = new Thickness(1), BorderBrush = Hex("#24FFFFFF"), IsHitTestVisible = false };
+    readonly Glow _glow = new();
     readonly Dictionary<string, FrameworkElement> _views = [];
     string _view = "", _activity = "";
-    readonly DispatcherTimer _activityTimer = new(), _hover = new(), _second = new() { Interval = TimeSpan.FromSeconds(1) };
-    DateTime _activityEnds;
-    bool _expanded, _over, _full;
-    double _toW, _toH;
-
-    readonly MediaWatcher _media;
-    readonly NotificationWatcher _notes = new();
-    readonly NoteQueue _queue = new();
-    readonly BluetoothWatcher _bt = new();
-    readonly BrightnessWatcher _bright = new();
-    SpeakerVolume? _volume;
-    float _level = -1; bool _muted;
-    NowPlaying? _np;
-    Using _using = new(false, false, false, 0);
-    int _micFor, _camFor, _tick;
-    bool? _dnd;
-    bool? _plugged;
-    string? _lastCopy, _fromPhone; DateTime _lastCopyAt;
-    Action? _linkMain;
+    bool _sticky, _expanded, _over, _full, _shown;
+    double _toW = 2, _toH = 2;
+    readonly DispatcherTimer _activityTimer = new(), _nextTimer = new(), _hover = new(), _bars = new() { Interval = TimeSpan.FromMilliseconds(320) };
+    int _held;
     nint _hwnd;
+    Taskbar? _taskbar;
 
-    // parts of the views that change
-    readonly Border _artSmall = Art(6), _artBig = Art(14);
-    readonly StackPanel _barsSmall = Bars(4), _barsBig = Bars(5);
-    readonly TextBlock _clock = T(14, "#FFFFFF", 700), _player = T(11, "#8E8E93", 600), _title = T(15.5, "#FFFFFF", 700), _artist = T(13, "#A1A1A6"), _elapsed = T(11.5, "#8E8E93"), _left = T(11.5, "#8E8E93");
-    readonly TextBlock _play = Icon("\uE768", 24), _osdIcon = Icon("\uE995", 15), _osdLabel = T(13.5, "#FFFFFF", 600), _osdPercent = T(13.5, "#FFFFFF", 700);
-    readonly Border _progress = Fill(), _osdFill = Fill(), _xferFill = Fill();
-    readonly TextBlock _xferIcon = Icon("\uE74A", 14), _xferLabel = T(13.5, "#FFFFFF", 600), _xferPercent = T(13.5, "#FFFFFF", 700), _xferSpeed = T(11.5, "#8E8E93");
-    readonly TextBlock _statusIcon = Icon("\uE702", 15), _statusLabel = T(13.5, "#FFFFFF", 600), _statusValue = T(13.5, "#FFFFFF", 600);
-    readonly TextBlock _chargeIcon = Icon("\uE945", 15), _chargeText = T(13.5, "#FFFFFF", 600), _chargePercent = T(13.5, "#30D158", 700);
-    readonly TextBlock _noteApp = T(11.5, "#8E8E93", 600), _noteTitle = T(14, "#FFFFFF", 700), _noteBody = T(12.7, "#C7C7CC"), _noteLinkText = T(12, "#64D2FF", 600);
-    readonly Border _noteIcon = new() { Width = 42, Height = 42, CornerRadius = new CornerRadius(10), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 14, 0) };
-    readonly Button _noteLink;
-    readonly TextBlock _linkIcon = Icon("\uE774", 20), _linkKind = T(11.5, "#8E8E93", 600), _linkText = T(13.5, "#FFFFFF", 600);
-    readonly StackPanel _linkButtons = Row(6);
-    readonly TextBlock _mic = Icon("\uE720", 15), _cam = Icon("\uE722", 15), _hot = Icon("\uE88A", 15), _hotCount = T(13.5, "#30D158", 700);
+    // the parts of the views that change
+    TextBlock _idleClock = null!, _compactClock = null!, _player = null!, _title = null!, _artist = null!, _elapsed = null!, _left = null!, _osdLabel = null!, _osdPercent = null!, _xferLabel = null!, _xferPercent = null!, _xferSpeed = null!,
+        _statusTitle = null!, _statusValue = null!, _chargeText = null!, _chargePercent = null!, _noteApp = null!, _noteTitle = null!, _noteBody = null!, _noteLinkText = null!, _linkKind = null!, _linkText = null!, _hotCount = null!;
+    Border _artSmall = null!, _artBig = null!, _fill = null!, _osdFill = null!, _xferFill = null!, _noteIcon = null!;
+    Grid _track = null!, _osdTrack = null!, _noteButtons = null!;
+    Bars _barsSmall = null!, _barsBig = null!;
+    Button _prev = null!, _play = null!, _next = null!, _noteLink = null!, _noteClose = null!, _linkClose = null!;
+    Box _controls = null!, _linkButtons = null!;
+    Icon _osdIcon = null!, _xferIcon = null!, _statusIcon = null!, _linkIcon = null!, _mic = null!, _cam = null!, _hot = null!;
+    double _trackW;
+    bool _noteOpen;
+    Action? _linkMain;
 
     public IslandWindow(Settings s)
     {
         _s = s; _media = new MediaWatcher(s);
         Title = "Island"; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ResizeMode = ResizeMode.NoResize;
-        ShowInTaskbar = false; Topmost = true; ShowActivated = false; Width = Area; Height = AreaHeight; Focusable = false;
-        FontFamily = new FontFamily("Segoe UI Variable, Segoe UI"); Foreground = Brushes.White;
-        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
+        ShowInTaskbar = false; Topmost = true; ShowActivated = false; Width = AreaWidth; Height = AreaHeight; Focusable = false; UseLayoutRounding = true;
+        FontFamily = Look.Font; Foreground = Brushes.White;
 
-        _pill = new Border
+        var inside = new Grid { Children = { _back, _glow, _stage, _rim } }; _pill.Children.Add(inside);
+        _pill.SizeChanged += (_, e) =>
         {
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, BorderThickness = new Thickness(1), BorderBrush = Hex("#24FFFFFF"),
-            Background = new LinearGradientBrush(Color.FromArgb(240, 30, 30, 36), Color.FromArgb(247, 4, 4, 6), 90), Child = _stage, Opacity = 0, Width = 32, Height = 32,
-            Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Opacity = .35, Direction = 270 },
+            double r = Math.Min(e.NewSize.Height / 2, _s.MaxRadius);
+            _back.CornerRadius = _rim.CornerRadius = new CornerRadius(r); _glow.Radius = r; inside.Clip = new RectangleGeometry(new Rect(e.NewSize), r, r);
+            LayViews();
         };
-        _pill.SizeChanged += (_, _) => _pill.CornerRadius = new CornerRadius(Math.Min(30, _pill.ActualHeight / 2));
         Content = new Grid { Children = { _pill } };
+        Build();
 
-        _noteLink = Click(Pad(Row(6, Icon("\uE774", 11, Sky), _noteLinkText), 10, 4), () => { if (_queue.Current?.Link is { } l) AppHost.Open(l); EndNote(true); }, Hex("#24FFFFFF"));
-        _noteLink.HorizontalAlignment = HorizontalAlignment.Left; _noteLink.Margin = new Thickness(0, 6, 0, 0);
-        BuildViews();
-
-        _pill.MouseEnter += (_, _) => { _over = true; _hover.Interval = TimeSpan.FromMilliseconds(180); _hover.Start(); };
-        _pill.MouseLeave += (_, _) => { _over = false; _hover.Interval = TimeSpan.FromMilliseconds(380); _hover.Start(); };
-        _hover.Tick += (_, _) => { _hover.Stop(); if (_expanded != _over) { _expanded = _over; Render(); } };
-        _pill.MouseLeftButtonUp += (_, e) => { if (!e.Handled) Clicked(); };
-        _pill.MouseRightButtonUp += (_, _) => RightClicked();
-        _pill.MouseWheel += (_, e) =>
-        {
-            if (_activity == "notif") EndNote(false);
-            else if (_np != null) { if (e.Delta < 0) _media.Next(); else _media.Previous(); }
-        };
-        _activityTimer.Tick += (_, _) => ActivityOver();
-        _second.Tick += (_, _) => EverySecond();
+        _pill.MouseEnter += (_, _) => Hover(true); _pill.MouseLeave += (_, _) => Hover(false);
+        _hover.Tick += (_, _) => { _hover.Stop(); Expand(_over); };
+        _pill.MouseLeftButtonUp += (_, e) => { if (!e.Handled) Clicked(true); };
+        _pill.MouseRightButtonUp += (_, e) => { if (!e.Handled) Clicked(false); };
+        _pill.MouseWheel += (_, e) => Scrolled(e.Delta > 0);
+        _activityTimer.Tick += (_, _) => Expire();
+        _nextTimer.Tick += (_, _) => { _nextTimer.Stop(); NextNote(); };
+        _bars.Tick += (_, _) => (_view == "expanded" ? _barsBig : _barsSmall).Tick(true);
 
         SourceInitialized += (_, _) =>
         {
@@ -120,234 +88,411 @@ public sealed class IslandWindow : Window
             AddClipboardFormatListener(_hwnd);
             Place();
         };
-        SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(Place);
+        SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(LookForTaskbar);
         SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(Place);
-        Loaded += async (_, _) => { Render(); await StartWatching(); };
+        Loaded += async (_, _) => { Clock(); Render(); LookForTaskbar(); if (!_demo) await StartWatching(); };
     }
 
-    void Place() { var a = SystemParameters.WorkArea; Left = a.Left + (a.Width - Area) / 2; Top = a.Top + _s.TopGap; }
+    // ------------------------------------------------------------ where it is --
+    /// <summary>In the taskbar: next to the clock, or over it. With no taskbar to sit in, it floats.</summary>
+    bool InBar => _s.Position != Settings.Below && _taskbar != null;
+    bool Replaces => _s.Position == Settings.Replace && _taskbar != null;
+    double Scale => _hwnd == 0 ? 1 : GetDpiForWindow(_hwnd) / 96.0;
+    double H => InBar ? Math.Max(24, _taskbar!.Bar.Height / Scale - 2 * _s.TopGap) : Math.Max(16, _s.PillHeight);
 
-    public void Apply() { Place(); BuildViews(); _view = ""; Render(); }
-
-    async Task StartWatching()
+    async void LookForTaskbar()
     {
-        _media.Changed += (np, art, isNew) => Dispatcher.BeginInvoke(() => OnMedia(np, art, isNew));
-        _notes.Added += n => Dispatcher.BeginInvoke(() => OnNote(n));
-        _notes.Removed += id => Dispatcher.BeginInvoke(() => { if (_queue.Remove(id) && _activity == "notif") EndNote(false); });
-        _bt.Changed += (name, on) => Dispatcher.BeginInvoke(() => { if (true) ShowStatus("\uE702", name.Length > 0 ? name : "Bluetooth device", on ? "Connected" : "Disconnected", on); });
-        _bright.Changed += v => Dispatcher.BeginInvoke(() => { if (_s.Volume) ShowOsd("\uE706", "Brightness", v); });
-        _bt.Start(); _bright.Start(); WatchVolume(); ListenForPhone();
-        SystemEvents.PowerModeChanged += (_, _) => Dispatcher.BeginInvoke(CheckPower);
-        CheckPower();
-        _second.Start();
-        await _media.StartAsync();
-        await _notes.StartAsync();
+        if (_s.Position == Settings.Below) { if (_taskbar != null) { _taskbar = null; Rebuild(); } return; }
+        var now = await Task.Run(Taskbar.Find); if (now == _taskbar) return;
+        bool same = _taskbar != null && now != null && now.Bar == _taskbar.Bar && now.Clock.Width == _taskbar.Clock.Width; _taskbar = now;
+        if (same) Place(); else Rebuild();
     }
 
-    async void EverySecond()
+    void Place()
     {
-        _tick++;
-        bool full = SystemState.FullScreen();
-        if (full != _full) { _full = full; Render(); }
-        if (!_full && _tick % 5 == 0) SetWindowPos(_hwnd, -1, 0, 0, 0, 0, 0x13);        // stay above windows that also ask to be on top
-        if (_tick % 3 == 0 && SpeakerVolume.DefaultId() is { } id && id != _volume?.Id) WatchVolume();
-        if (_s.Privacy)
+        if (InBar)
         {
-            _micFor = SystemState.InUse("microphone") ? _micFor + 1 : 0; _camFor = SystemState.InUse("webcam") ? _camFor + 1 : 0;
-            var hot = _tick % 5 == 1 ? await Task.Run(SystemState.Hotspot) : (_using.Hotspot, _using.HotspotDevices);
-            SetUsing(new Using(_micFor >= 2, _camFor >= 2, hot.Item1, hot.Item2));
+            // inside the bar; a card grows out of it, away from the screen's edge
+            var t = _taskbar!; double k = Scale; bool below = t.Bar.Top > 0;
+            double right = (Replaces ? t.Clock.Right : t.IconsLeft) / k - (Replaces ? 0 : _s.BesideGap);
+            _pill.HorizontalAlignment = HorizontalAlignment.Right; _pill.VerticalAlignment = below ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+            Left = Math.Round(right) - AreaWidth; Top = below ? t.Bar.Bottom / k - _s.TopGap - AreaHeight : t.Bar.Top / k + _s.TopGap;
+            return;
         }
-        else SetUsing(new Using(false, false, false, 0));
-        var dnd = SystemState.DoNotDisturb();
-        if (_dnd != null && dnd != null && dnd != _dnd && true) ShowStatus("\uE708", "Do not disturb", dnd == true ? "On" : "Off", dnd == true);
-        _dnd = dnd;
-        await _media.PollAsync();
-        if (_s.Notifications) await _notes.PollAsync();
-        if (_expanded) UpdateProgress();
-        _clock.Text = DateTime.Now.ToShortTimeString();
+        var a = SystemParameters.WorkArea; _pill.HorizontalAlignment = HorizontalAlignment.Center; _pill.VerticalAlignment = VerticalAlignment.Top;
+        Left = SystemParameters.PrimaryScreenWidth / 2 - AreaWidth / 2; Top = a.Top + _s.TopGap;
     }
 
-    // ------------------------------------------------------------ building blocks --
-    static TextBlock T(double size, string color, int weight = 400) => new() { FontSize = size, Foreground = Hex(color), FontWeight = FontWeight.FromOpenTypeWeight(weight), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-    static TextBlock Icon(string glyph, double size, Brush? b = null) => new() { Text = glyph, FontFamily = Icons, FontSize = size, Foreground = b ?? Brushes.White, VerticalAlignment = VerticalAlignment.Center };
-    static Border Art(double r) => new() { CornerRadius = new CornerRadius(r), Background = Dark, VerticalAlignment = VerticalAlignment.Center, Child = new TextBlock { Text = "\uE8D6", FontFamily = Icons, Foreground = Grey, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
-    static Border Fill() => new() { Height = 5, CornerRadius = new CornerRadius(2.5), Background = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
-    static Grid Bar(Border fill, double w) => new() { Width = w, Height = 5, VerticalAlignment = VerticalAlignment.Center, Children = { new Border { Background = Track, CornerRadius = new CornerRadius(2.5) }, fill } };
-    static StackPanel Row(double gap, params UIElement[] items)
+    /// <summary>The settings changed.</summary>
+    public void Apply() { Place(); Rebuild(); LookForTaskbar(); }
+    void Rebuild() { Place(); Build(); _view = ""; Clock(); Refill(); Render(); }
+
+    // ------------------------------------------------------------ views --
+    static Border Art(double size, double round) => new() { Width = size, Height = size, CornerRadius = new CornerRadius(round), Background = Dark, VerticalAlignment = VerticalAlignment.Center, Child = Icon("audio-x-generic", Math.Round(size * .5), Grey) };
+
+    void Build()
     {
-        var p = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Tag = gap };
-        foreach (var i in items) { if (p.Children.Count > 0) ((FrameworkElement)i).Margin = new Thickness(gap, 0, 0, 0); p.Children.Add(i); }
-        return p;
+        double h = H; _stage.Children.Clear(); _views.Clear();
+        void Add(string name, FrameworkElement v)
+        {
+            v.Opacity = 0; v.Visibility = Visibility.Collapsed; v.RenderTransformOrigin = new Point(.5, .5); v.RenderTransform = new ScaleTransform(1, 1);
+            if (Replaces) v.MinWidth = Math.Ceiling(_taskbar!.Clock.Width / Scale);     // Windows' own clock is still there, under it
+            _views[name] = v; _stage.Children.Add(v);
+        }
+        Border Pill(double height, double left, double right, Box row) => new() { Height = height, Padding = new Thickness(left, 0, right, 0), Child = row };
+
+        _idleClock = Text(10.5, weight: 700, figures: true); _idleClock.HorizontalAlignment = HorizontalAlignment.Center;
+        Add("idle", Replaces ? new Border { Height = h, Padding = new Thickness(18, 0, 18, 0), Child = _idleClock } : new Border { Width = _s.IdleWidth > 0 ? _s.IdleWidth : h, Height = h });
+
+        _artSmall = Art(Math.Max(4, h - 8), 6); _compactClock = Text(10.5, weight: 700, figures: true); _compactClock.HorizontalAlignment = HorizontalAlignment.Center; _barsSmall = new Bars(4, Math.Round(h * .55));
+        if (InBar && !Replaces) _compactClock.Visibility = Visibility.Collapsed;     // the clock is right next to it
+        Add("compact", Pill(h, 4, 10, new Box(false, 14, _artSmall, _compactClock, _barsSmall) { Fill = _compactClock }));
+
+        // the player
+        _artBig = Art(64, 14); _player = Text(8.5, "#636366", 600); _title = Text(11.5, weight: 700); _artist = Text(10, "#A1A1A6"); _barsBig = new Bars(5, 24);
+        var words = new Box(true, 0, _player, _title, _artist) { VerticalAlignment = VerticalAlignment.Center };
+        _elapsed = Text(8.5, "#8E8E93", figures: true); _left = Text(8.5, "#8E8E93", figures: true); _elapsed.Width = _left.Width = 44;
+        (_track, _fill) = Track(80); _track.Background = Brushes.Transparent;
+        _prev = Control("Previous", Icon("media-skip-backward", 20), _media.Previous); _play = Control("Play or pause", Icon("media-playback-start", 28), _media.PlayPause); _next = Control("Next", Icon("media-skip-forward", 20), _media.Next);
+        _controls = new Box(false, 26, _prev, _play, _next) { HorizontalAlignment = HorizontalAlignment.Center };
+        Add("expanded", Pad(new Box(true, 12, new Box(false, 14, _artBig, words, _barsBig) { Fill = words }, new Box(false, 10, _elapsed, _track, _left), _controls), 20, 16, 20, 12));
+
+        _osdIcon = Icon("audio-volume-high", 16); _osdLabel = Text(10, weight: 600); _osdPercent = Text(10, weight: 700, figures: true); _osdPercent.MinWidth = 38; (_osdTrack, _osdFill) = Track(150);
+        Add("osd", Pill(h + 8, 16, 16, new Box(false, 12, _osdIcon, _osdLabel, _osdTrack, _osdPercent)));
+
+        _xferIcon = Icon("go-up", 16); _xferLabel = Text(10, weight: 600); _xferPercent = Text(10, weight: 700, figures: true); _xferPercent.MinWidth = 38; _xferSpeed = Text(8.5, "#8E8E93", figures: true); (var xfer, _xferFill) = Track(110);
+        Add("transfer", Pill(h + 8, 16, 16, new Box(false, 10, _xferIcon, _xferLabel, xfer, _xferPercent, _xferSpeed)));
+
+        _statusIcon = Icon("bluetooth-active", 16); _statusTitle = Text(10, weight: 600); _statusValue = Text(10, weight: 600); _statusValue.HorizontalAlignment = HorizontalAlignment.Right;
+        Add("status", Pill(h + 8, 12, 16, new Box(false, 10, _statusIcon, _statusTitle, new Border { Width = 28 }, _statusValue) { Fill = _statusValue }));
+
+        _chargeText = Text(10, weight: 600); _chargePercent = Text(10, "#30D158", 700);
+        Add("charge", Pill(h + 8, 18, 18, new Box(false, 10, Icon("battery-full-charging", 18, Green), _chargeText, _chargePercent) { Fill = _chargeText }));
+
+        double size = Math.Round(h * .5); _mic = Icon("audio-input-microphone", size, Orange); _cam = Icon("camera-web", size, Green); _hot = Icon("network-wireless-hotspot", size, Green); _hotCount = Text(10, "#30D158", 700);
+        Add("privacy", Pill(h, 12, 12, new Box(false, 8, _mic, _cam, _hot, _hotCount)));
+
+        // a notification
+        _noteApp = Text(8.5, "#8E8E93", 600); _noteTitle = Text(10.5, weight: 700).Wrapping(); _noteBody = Text(9.5, "#C7C7CC").Wrapping(); _noteLinkText = Text(9, "#64D2FF", 600); _noteLinkText.MaxWidth = 260;
+        _noteLink = Parts.Link(_noteLinkText, () => { if (_queue.Current?.Link is { } l) AppHost.Open(l); EndActivity(); }); _noteLink.HorizontalAlignment = HorizontalAlignment.Left; _noteLink.Margin = new Thickness(0, 6, 0, 0);
+        _noteIcon = new Border { Width = 40, Height = 40, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        _noteClose = Parts.Close(EndActivity); _noteClose.VerticalAlignment = VerticalAlignment.Top; _noteButtons = new Grid { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+        var note = new Box(true, 0, _noteApp, _noteTitle, _noteBody, _noteLink) { VerticalAlignment = VerticalAlignment.Center };
+        var iconBox = new Border { Width = 46, Height = 46, VerticalAlignment = VerticalAlignment.Top, Child = _noteIcon };
+        double gap = _s.NotificationGap; Add("notif", Pad(new Box(true, 10, new Box(false, 14, iconBox, note, _noteClose) { Fill = note }, _noteButtons), 18 + gap, 14 + gap, 18 + gap, 14 + gap));
+
+        // something copied
+        _linkIcon = Icon("web-browser", 22, Sky); _linkKind = Text(8.5, "#8E8E93", 600); _linkText = Text(10, weight: 600); _linkButtons = new Box(false, 6) { VerticalAlignment = VerticalAlignment.Center }; _linkClose = Parts.Close(EndActivity);
+        var copied = new Box(true, 0, _linkKind, _linkText) { VerticalAlignment = VerticalAlignment.Center };
+        Add("link", Pad(new Box(false, 12, _linkIcon, copied, _linkButtons, _linkClose) { Fill = copied }, 18, 12, 14, 12));
     }
-    static StackPanel Bars(int n)
+
+    /// <summary>As wide as its content needs, between these limits.</summary>
+    void Wide(string view, double width, double least, double most)
     {
-        var p = Row(2); p.Height = 18;
-        for (int i = 0; i < n; i++) p.Children.Add(new Rectangle { Width = 3, Height = 18, RadiusX = 1.5, RadiusY = 1.5, Fill = Brushes.White, Margin = new Thickness(i > 0 ? 2 : 0, 0, 0, 0), RenderTransformOrigin = new Point(.5, .5), RenderTransform = new ScaleTransform(1, .2) });
-        return p;
+        most = Math.Min(most, SystemParameters.PrimaryScreenWidth - 24); _views[view].Width = Math.Round(Math.Min(most, Math.Max(Math.Min(least, most), width)));
     }
-    static Border Pad(UIElement c, double x, double y) => new() { Child = c, Padding = new Thickness(x, y, x, y) };
-    static Button Click(UIElement content, Action run, Brush? back = null, double radius = 99)
+    void FitPlayer()
     {
-        // a bare template: Windows' own button look doesn't belong on the island
-        var f = new FrameworkElementFactory(typeof(Border));
-        f.SetValue(Border.BackgroundProperty, back ?? Brushes.Transparent); f.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius > 20 ? 14 : radius));
-        var c = new FrameworkElementFactory(typeof(ContentPresenter)); f.AppendChild(c);
-        var b = new Button { Template = new ControlTemplate(typeof(Button)) { VisualTree = f }, Content = content, Cursor = Cursors.Hand, Focusable = false, VerticalAlignment = VerticalAlignment.Center };
-        b.MouseEnter += (_, _) => b.Opacity = .75; b.MouseLeave += (_, _) => b.Opacity = 1;
-        b.Click += (_, _) => run();
-        b.MouseLeftButtonUp += (_, e) => e.Handled = true;
-        return b;
+        double text = Math.Max(_player.Natural(), Math.Max(_title.Natural(), _artist.Natural()));
+        Wide("expanded", Math.Max(40 + 64 + 14 + text + 14 + _barsBig.Natural(), Math.Max(40 + 2 * 44 + 2 * 10 + 80, 40 + _controls.Natural())), 240, _s.ExpandedWidth);
+        _track.Width = _trackW = Math.Max(80, _views["expanded"].Width - 40 - 2 * 44 - 2 * 10);
     }
-    Button CloseButton(Action run) { var b = Click(new Border { Width = 24, Height = 24, Child = new TextBlock { Text = "\uE711", FontFamily = Icons, FontSize = 10, Foreground = Soft, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } }, run, Hex("#1AFFFFFF")); b.Margin = new Thickness(12, 0, 0, 0); return b; }
-    static void Detach(params FrameworkElement[] all) { foreach (var e in all) { if (e.Parent is Panel p) p.Children.Remove(e); else if (e.Parent is Decorator d) d.Child = null; } }
-
-    void BuildViews()
+    void FitNote()
     {
-        double H = _s.PillHeight;
-        _stage.Children.Clear(); _views.Clear();
-        Detach(_artSmall, _artBig, _barsSmall, _barsBig, _clock, _player, _title, _artist, _elapsed, _left, _play, _osdIcon, _osdLabel, _osdPercent, _progress, _osdFill, _xferFill, _xferIcon, _xferLabel, _xferPercent, _xferSpeed,
-            _statusIcon, _statusLabel, _statusValue, _chargeIcon, _chargeText, _chargePercent, _noteApp, _noteTitle, _noteBody, _noteIcon, _noteLink, _linkIcon, _linkKind, _linkText, _linkButtons, _mic, _cam, _hot, _hotCount);
-        void Add(string name, FrameworkElement v) { v.Opacity = 0; v.Visibility = Visibility.Collapsed; v.HorizontalAlignment = HorizontalAlignment.Center; v.VerticalAlignment = VerticalAlignment.Center; v.RenderTransformOrigin = new Point(.5, .5); v.RenderTransform = new ScaleTransform(1, 1); _views[name] = v; _stage.Children.Add(v); }
-        Border Pill(UIElement row, double h, double l, double r) => new() { Height = h, Padding = new Thickness(l, 0, r, 0), Child = row };
-
-        Add("idle", new Border { Width = H, Height = H });
-        _artSmall.Width = _artSmall.Height = H - 10; ((TextBlock)_artSmall.Child!).FontSize = (H - 10) * .5;
-        Add("compact", Pill(Row(14, _artSmall, _clock, _barsSmall), H, 6, 12));
-
-        // player
-        _artBig.Width = _artBig.Height = 64; ((TextBlock)_artBig.Child!).FontSize = 28;
-        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 14, 0), Children = { _player, _title, _artist } };
-        var top = new DockPanel(); DockPanel.SetDock(_artBig, Dock.Left); DockPanel.SetDock(_barsBig, Dock.Right); top.Children.Add(_artBig); top.Children.Add(_barsBig); top.Children.Add(words);
-        var bar = Bar(_progress, 252); bar.Background = Brushes.Transparent; bar.Height = 5; bar.Cursor = Cursors.Hand;
-        bar.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (_np is { } n && n.Length > TimeSpan.Zero) _media.Seek(n.Length * Math.Clamp(e.GetPosition(bar).X / 252, 0, 1)); };
-        _elapsed.Width = _left.Width = 44; _left.TextAlignment = TextAlignment.Right;
-        var prog = Row(10, _elapsed, bar, _left); prog.Margin = new Thickness(0, 12, 0, 10);
-        Button Ctl(TextBlock t, Action a) => Click(new Border { Width = 40, Height = 36, Child = t }, a);
-        _play.HorizontalAlignment = HorizontalAlignment.Center;
-        TextBlock C(string g) { var i = Icon(g, 17); i.HorizontalAlignment = HorizontalAlignment.Center; return i; }
-        var ctl = Row(18, Ctl(C("\uE892"), _media.Previous), Ctl(_play, _media.PlayPause), Ctl(C("\uE893"), _media.Next)); ctl.HorizontalAlignment = HorizontalAlignment.Center;
-        Add("expanded", new Border { Width = 400, Padding = new Thickness(20, 16, 20, 10), Child = new StackPanel { Children = { top, prog, ctl } } });
-
-        _osdPercent.Width = _xferPercent.Width = 42; _osdPercent.TextAlignment = _xferPercent.TextAlignment = TextAlignment.Right;
-        Add("osd", Pill(Row(12, _osdIcon, _osdLabel, Bar(_osdFill, 130), _osdPercent), H + 8, 16, 16));
-        Add("transfer", Pill(Row(10, _xferIcon, _xferLabel, Bar(_xferFill, 110), _xferPercent, _xferSpeed), H + 8, 16, 16));
-        _statusLabel.MaxWidth = 260;
-        Add("status", Pill(Row(12, _statusIcon, _statusLabel, _statusValue), H + 8, 18, 18));
-        _chargeIcon.Foreground = Green;
-        Add("charge", Pill(Row(12, _chargeIcon, _chargeText, _chargePercent), H + 8, 18, 18));
-        _mic.Foreground = Orange; _cam.Foreground = Green; _hot.Foreground = Green;
-        Add("privacy", Pill(Row(8, _mic, _cam, _hot, _hotCount), H, 12, 12));
-
-        // notification
-        _noteTitle.TextWrapping = _noteBody.TextWrapping = TextWrapping.Wrap; _noteTitle.MaxHeight = 40; _noteBody.MaxHeight = 190;
-        var note = new DockPanel(); var close = CloseButton(() => EndNote(true)); close.VerticalAlignment = VerticalAlignment.Top;
-        DockPanel.SetDock(_noteIcon, Dock.Left); DockPanel.SetDock(close, Dock.Right); note.Children.Add(_noteIcon); note.Children.Add(close);
-        note.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _noteApp, _noteTitle, _noteBody, _noteLink } });
-        Add("notif", new Border { Width = 380, Padding = new Thickness(18, 14, 18, 14), Child = note });
-
-        // copied
-        _linkIcon.Foreground = Sky; _linkText.MaxWidth = 230;
-        var ltext = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _linkKind, _linkText } };
-        Add("link", new Border { MinWidth = 240, Padding = new Thickness(18, 12, 14, 12), Child = Row(12, _linkIcon, ltext, _linkButtons, CloseButton(EndActivity)) });
+        double text = new[] { _noteApp.Natural(), _noteTitle.Natural(), _noteBody.Natural(), _noteLink.Natural() }.Max();
+        Wide("notif", 2 * (18 + _s.NotificationGap) + Math.Max(_noteClose.Natural() + 46 + 2 * 14 + text, _noteButtons.Natural()), 220, _s.NotificationWidth);
+    }
+    void FitCopied()
+    {
+        double chrome = _linkIcon.Natural() + _linkButtons.Natural() + _linkClose.Natural() + 32 + 3 * 12, text = Math.Max(_linkKind.Natural(), _linkText.Natural());
+        // the buttons keep their whole names, and some of what was copied stays readable
+        Wide("link", chrome + text, 240, Math.Max(_s.NotificationWidth, chrome + Math.Min(text, 110)));
     }
 
     // ------------------------------------------------------------ what to show --
+    string Wanted() => _activity.Length > 0 ? _activity : _using.Mic || _using.Camera || _using.Hotspot ? "privacy" : _np != null ? _expanded ? "expanded" : "compact" : "idle";
+
     void Render()
     {
-        string v = _full ? "" : _activity.Length > 0 ? _activity : _np != null ? (_expanded ? "expanded" : _np.Playing || _expanded ? "compact" : AnyUse ? "privacy" : "compact")
-            : AnyUse ? "privacy" : _s.HideWhenIdle ? "" : "idle";
-        if (v.Length == 0) { Fade(_pill, 0, 200); _pill.IsHitTestVisible = false; Bounce(false); Show(null); _view = ""; return; }
-        var el = _views[v];
-        el.Visibility = Visibility.Visible;
-        el.Measure(new Size(Area - 40, AreaHeight - 30));
-        // Measured at rest: the stage may still be smaller while it grows.
-        var size = el.DesiredSize; double w = Math.Max(size.Width, size.Height) + 2, h = size.Height + 2;
-        bool wasHidden = _view.Length == 0;
-        if (w != _toW || h != _toH || wasHidden)
+        var kind = Wanted(); bool hide = _full || _s.HideWhenIdle && !Replaces && kind == "idle";
+        if (kind != _view) Switch(kind);
+        var v = _views[kind]; v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        // hidden: it shrinks to a dot and fades out, and springs open again from there
+        var (w, h) = hide ? (2, 2) : (Math.Ceiling(v.DesiredSize.Width), Math.Min(AreaHeight - 20, Math.Ceiling(v.DesiredSize.Height)));
+        if (_shown == hide)
+        {
+            _shown = !hide; _pill.IsHitTestVisible = !hide; if (hide) _over = false;
+            _pill.BeginAnimation(OpacityProperty, Ease(hide ? 0 : 1, hide ? 360 : 120));
+        }
+        if (w != _toW || h != _toH)
         {
             (_toW, _toH) = (w, h);
-            if (wasHidden) { _pill.BeginAnimation(WidthProperty, null); _pill.BeginAnimation(HeightProperty, null); _pill.Width = Math.Max(20, h * .8); _pill.Height = Math.Max(16, h * .6); }
-            Grow(WidthProperty, w); Grow(HeightProperty, h);
+            foreach (var (p, to) in new[] { (WidthProperty, w), (HeightProperty, h) }) _pill.BeginAnimation(p, new DoubleAnimation(to, TimeSpan.FromMilliseconds(_s.AnimationMs)) { EasingFunction = new SpringEase() });
         }
-        Fade(_pill, 1, 160); _pill.IsHitTestVisible = true;
-        if (v != _view) { _view = v; Show(el); }
-        Bounce(_np is { Playing: true } && v is "compact" or "expanded");
-        if (v == "expanded") UpdateProgress();
+        LayViews();
+        bool playing = _np is { Playing: true } && _shown && kind is "compact" or "expanded";
+        if (playing && !_bars.IsEnabled) _bars.Start();
+        else if (!playing && _bars.IsEnabled) { _bars.Stop(); _barsSmall.Tick(false); _barsBig.Tick(false); }
+        if (kind == "expanded") Progress();
     }
 
-    bool AnyUse => _using.Mic || _using.Camera || _using.Hotspot;
+    static DoubleAnimation Ease(double to, int ms, IEasingFunction? f = null, int after = 0) => new(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = f ?? new QuadraticEase(), BeginTime = TimeSpan.FromMilliseconds(after) };
+    static void Zoom(UIElement e, double to, int ms, IEasingFunction? f = null, int after = 0) { var t = (ScaleTransform)e.RenderTransform; t.BeginAnimation(ScaleTransform.ScaleXProperty, Ease(to, ms, f, after)); t.BeginAnimation(ScaleTransform.ScaleYProperty, Ease(to, ms, f, after)); }
 
-    void Grow(DependencyProperty p, double to) => _pill.BeginAnimation(p, new DoubleAnimation(to, TimeSpan.FromMilliseconds(_s.AnimationMs)) { EasingFunction = new SpringEase() });
-    static void Fade(UIElement e, double to, int ms) => e.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)));
+    void Switch(string kind)
+    {
+        var old = _views.GetValueOrDefault(_view); var now = _views[kind]; _view = kind;
+        foreach (var v in _views.Values.Where(v => v != old && v != now)) v.Visibility = Visibility.Collapsed;
+        if (old != null)
+        {
+            var a = Ease(0, 140); a.Completed += (_, _) => { if (_views.GetValueOrDefault(_view) != old) old.Visibility = Visibility.Collapsed; };
+            old.BeginAnimation(OpacityProperty, a); Zoom(old, .9, 140);
+        }
+        now.Visibility = Visibility.Visible;
+        now.BeginAnimation(OpacityProperty, null); now.Opacity = 0; var z = (ScaleTransform)now.RenderTransform; z.BeginAnimation(ScaleTransform.ScaleXProperty, null); z.BeginAnimation(ScaleTransform.ScaleYProperty, null); z.ScaleX = z.ScaleY = .9;
+        int after = old != null ? 110 : 0; now.BeginAnimation(OpacityProperty, Ease(1, 280, null, after)); Zoom(now, 1, 280, null, after);
+    }
 
-    void Show(FrameworkElement? on)
+    /// <summary>Views keep their own size and stay centred; the pill cuts them off, so they come into view as it springs open.</summary>
+    void LayViews()
     {
         foreach (var v in _views.Values)
-            if (v != on && v.Visibility == Visibility.Visible)
-            {
-                var a = new DoubleAnimation(0, TimeSpan.FromMilliseconds(90)); var gone = v;
-                a.Completed += (_, _) => { if (_views.GetValueOrDefault(_view) != gone) gone.Visibility = Visibility.Collapsed; };
-                v.BeginAnimation(OpacityProperty, a);
-            }
-        if (on == null) return;
-        on.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(60) });
-        var t = (ScaleTransform)on.RenderTransform; var grow = new DoubleAnimation(.9, 1, TimeSpan.FromMilliseconds(_s.AnimationMs)) { EasingFunction = new SpringEase() };
-        t.BeginAnimation(ScaleTransform.ScaleXProperty, grow); t.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        {
+            if (v.Visibility != Visibility.Visible) continue;
+            v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Canvas.SetLeft(v, Math.Round((_pill.ActualWidth - v.DesiredSize.Width) / 2)); Canvas.SetTop(v, Math.Round((_pill.ActualHeight - v.DesiredSize.Height) / 2));
+        }
     }
 
-    bool _bouncing;
-    void Bounce(bool on)
+    /// <summary>A quick swell-and-settle, like the island reacting to something new.</summary>
+    void Kick()
     {
-        if (on == _bouncing) return;
-        _bouncing = on;
-        foreach (var bars in new[] { _barsSmall, _barsBig })
-            for (int i = 0; i < bars.Children.Count; i++)
-            {
-                var a = new DoubleAnimation(.2, new[] { .7, 1, .85, .6, .9 }[i], TimeSpan.FromMilliseconds(380 + i * 70)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
-                Timeline.SetDesiredFrameRate(a, 30);
-                ((Rectangle)bars.Children[i]).RenderTransform.BeginAnimation(ScaleTransform.ScaleYProperty, on ? a : null);
-            }
+        var t = (ScaleTransform)_pill.RenderTransform; _pill.RenderTransformOrigin = new Point(.5, .5);
+        foreach (var p in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+        {
+            var a = Ease(1.045, 110); a.Completed += (_, _) => t.BeginAnimation(p, Ease(1, 460, new BackEase { Amplitude = 1.7 }));
+            t.BeginAnimation(p, a);
+        }
     }
 
-    void ShowActivity(string kind, int ms)
+    // ------------------------------------------------------------ activities --
+    double Now => Environment.TickCount64;
+
+    void ShowActivity(string kind, int ms, bool sticky = false)
     {
-        if (_full) return;
-        _activity = kind; _activityTimer.Stop(); _activityTimer.Interval = TimeSpan.FromMilliseconds(ms); _activityTimer.Start(); _activityEnds = DateTime.UtcNow.AddMilliseconds(ms);
+        if (kind != "notif" && _activity == "notif") _queue.SetAside();      // shown again afterwards
+        _activity = kind; _sticky = sticky; _held = 0;
+        _activityTimer.Stop(); _activityTimer.Interval = TimeSpan.FromMilliseconds(_demo ? 600_000 : ms); _activityTimer.Start();
         Render();
     }
+    void Shorten(double ms) { if (_activity.Length == 0 || _demo) return; _activityTimer.Stop(); _activityTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, ms)); _activityTimer.Start(); }
 
-    void ActivityOver()
+    void Expire()
     {
-        _activityTimer.Stop();
-        // reading it: keep it while the pointer is on it
-        if (_over && _activity is "notif" or "link" && _over) { _activityTimer.Interval = TimeSpan.FromMilliseconds(700); _activityTimer.Start(); return; }
-        if (_activity == "notif") EndNote(false); else EndActivity();
+        // reading it: it stays while the pointer is on it, up to twelve seconds more
+        if (_activity == "notif" && _over && _shown && ++_held < 15) { _activityTimer.Interval = TimeSpan.FromMilliseconds(800); return; }
+        EndActivity();
+    }
+    void EndActivity() => EndActivity(0);
+    /// <param name="pause">Lets the island fold away before the next waiting notification grows out.</param>
+    void EndActivity(int pause)
+    {
+        _activityTimer.Stop(); _nextTimer.Stop(); if (_activity == "notif") _queue.End();
+        _activity = ""; _noteOpen = false; Render();
+        if (pause > 0) { _nextTimer.Interval = TimeSpan.FromMilliseconds(pause); _nextTimer.Start(); } else NextNote();
     }
 
-    void EndActivity()
+    // ------------------------------------------------------------ input --
+    void Hover(bool on) { _over = on; _hover.Stop(); _hover.Interval = TimeSpan.FromMilliseconds(Math.Max(1, on ? _s.HoverExpandMs : _s.HoverCollapseMs)); _hover.Start(); }
+    void Expand(bool on)
     {
-        _activityTimer.Stop(); _activity = "";
-        if (_queue.Current is { } n) ShowNote(n, 0);        // it was interrupted, or came meanwhile
-        else Render();
+        on = on && _np != null; if (on == _expanded) return;
+        _expanded = on; Render();
     }
 
-    void Clicked()
+    void Clicked(bool left)
     {
-        switch (_activity)
+        switch (_view)
         {
-            case "notif": var n = _queue.Current; if (n?.AppId is { Length: > 0 } id) AppHost.Open($@"shell:AppsFolder\{id}"); EndNote(true); break;
+            case "idle": OpenCalendar(); break;
+            case "compact": if (left) Expand(true); else _media.PlayPause(); break;
+            case "expanded": if (left) { if (_np != null) OpenApp(_np.AppId); Expand(false); } else _media.PlayPause(); break;
             case "link": _linkMain?.Invoke(); EndActivity(); break;
-            case "": if (_np != null && !_expanded) { _expanded = true; Render(); } else if (_np == null) OpenSettings?.Invoke(); break;
+            // a click opens the whole card with its buttons; a click on the open card goes to the app
+            case "notif": if (!left || !_noteOpen) OpenNote(); else GoToApp(); break;
             default: EndActivity(); break;
         }
     }
 
-    void RightClicked()
+    double _lastScroll;
+    void Scrolled(bool up)
     {
-        if (_activity == "notif") EndNote(true); else if (_activity.Length > 0) EndActivity(); else if (_np != null) _media.PlayPause(); else OpenSettings?.Invoke();
+        if (_activity == "notif" && _queue.Waiting > 0) { if (Now - _lastScroll > 400) { _lastScroll = Now; EndActivity(); } return; }
+        if (_np == null || _activity.Length > 0) return;
+        if (up) _media.Previous(); else _media.Next();
     }
 
-    // ------------------------------------------------------------ sources --
+    void Clock()
+    {
+        var now = DateTime.Now; var c = CultureInfo.CurrentCulture;
+        var idle = $"{now.ToString("MMM d", c)}  {now.ToString("t", c)}"; var small = now.ToString(c.DateTimeFormat.ShortTimePattern.Contains('H') ? "H:mm" : "h:mm", c);
+        if (idle == _idleClock.Text && small == _compactClock.Text) return;
+        _idleClock.Text = idle; _compactClock.Text = small;
+        if (_view is "idle" or "compact") Render();
+    }
+
+    // ------------------------------------------------------------ showing things --
+    void ShowOsd(string icon, string? label, double? level)
+    {
+        _osdIcon.Kind = icon; _osdTrack.Visibility = _osdPercent.Visibility = level != null ? Visibility.Visible : Visibility.Collapsed;
+        _osdLabel.Visibility = level == null && label != null ? Visibility.Visible : Visibility.Collapsed; _osdLabel.Text = label ?? "";
+        if (level is { } l) { _osdPercent.Text = $"{Math.Round(l * 100)}%"; Slide(_osdFill, 150 * Math.Clamp(l, 0, 1), _view == "osd" ? 120 : 0); }
+        ShowActivity("osd", _s.VolumeMs);
+    }
+    static void Slide(Border fill, double w, int ms) { if (ms == 0) { fill.BeginAnimation(WidthProperty, null); fill.Width = Math.Round(w); } else fill.BeginAnimation(WidthProperty, Ease(Math.Round(w), ms)); }
+
+    /// <summary>icon · name ············ value</summary>
+    void ShowStatus(string icon, Brush colour, string title, string value, Brush? valueColour = null, int ms = 2600)
+    {
+        _statusIcon.Kind = icon; _statusIcon.Foreground = colour; _statusTitle.Text = title; _statusValue.Text = value; _statusValue.Foreground = valueColour ?? colour;
+        if (_activity == "notif") return;       // a notification on screen keeps its turn
+        ShowActivity("status", ms);
+    }
+
+    void ShowCharge(int percent, bool full) { _chargeText.Text = full ? "Fully charged" : "Charging"; _chargePercent.Text = $"{percent}%"; ShowActivity("charge", _s.ChargingMs); }
+
+    void FillPrivacy()
+    {
+        static Visibility V(bool b) => b ? Visibility.Visible : Visibility.Collapsed;
+        _mic.Visibility = V(_using.Mic); _cam.Visibility = V(_using.Camera); _hot.Visibility = V(_using.Hotspot); _hotCount.Visibility = V(_using.Hotspot && _using.HotspotDevices > 0); _hotCount.Text = _using.HotspotDevices.ToString();
+    }
+
+    void ShowTransfer(bool sending, bool finished, bool failed, double part, string peer, int count, string speed)
+    {
+        var files = count > 1 ? $" · {count} files" : "";
+        _xferIcon.Kind = finished ? failed ? "dialog-error" : "object-select" : sending ? "go-up" : "go-down";
+        _xferLabel.Text = finished ? $"{(failed ? "Not " : "")}{(sending ? "Sent" : "Received")}{files}" : $"{(sending ? "To" : "From")} {(peer.Length > 0 ? peer : "phone")}{files}";
+        _xferPercent.Text = $"{Math.Round(part * 100)}%"; _xferSpeed.Text = finished ? "" : speed; _xferSpeed.Visibility = _xferSpeed.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _xferFill.Background = failed ? Red : finished ? Green : Brushes.White;
+        Slide(_xferFill, 110 * (finished && !failed ? 1 : part), _view == "transfer" ? 400 : 0);
+        if (_activity is not ("" or "transfer") && !finished) return;       // it comes back after what's on screen
+        ShowActivity("transfer", finished ? 2600 : 5000);
+    }
+
+    // ------------------------------------------------------------ notifications --
+    void OnNote(Note n)
+    {
+        if (!_s.Notifications || _s.RespectDnd && _dnd == true || _s.RespectAppSettings && SystemState.BannersOff(n.AppId)) return;
+        if (_full) { _queue.Hold(n); return; }
+        // the island may be showing something else at the moment: that one gives way
+        switch (_queue.Arrive(n, Now))
+        {
+            case Arrival.Waits: _noteApp.Text = _queue.Heading(); FitNote(); Render(); Shorten(_queue.ShownAt + NoteQueue.MinRead - Now); break;
+            case Arrival.Replaces: Present(true); break;
+            default: Present(false); break;
+        }
+    }
+    void NextNote() { if (_activity.Length == 0 && !_full && _queue.Next(Now) != null) Present(false); }
+
+    void Present(bool replacing)
+    {
+        _noteOpen = false; var n = _queue.Current!; var v = _views["notif"];
+        if (replacing && _view == "notif")
+        {
+            // old text fades out, new text fades in, and the island gives a little bounce
+            var a = Ease(0, 90, new QuadraticEase { EasingMode = EasingMode.EaseIn });
+            a.Completed += (_, _) => { if (_queue.Current != n) return; FillNote(); Render(); v.BeginAnimation(OpacityProperty, Ease(1, 240)); Zoom(v, 1, 240); };
+            v.BeginAnimation(OpacityProperty, a); Zoom(v, .96, 90); Kick();
+        }
+        else FillNote();
+        ShowActivity("notif", _queue.ShowFor(_s.NotificationMs), n.Live != null);
+    }
+
+    void FillNote()
+    {
+        if (_queue.Current is not { } n) return;
+        var pic = Picture(n.Icon as byte[], 80);
+        _noteIcon.Background = pic == null ? null : new ImageBrush(pic) { Stretch = Stretch.Uniform }; _noteIcon.Child = pic == null ? Icon("preferences-system-notifications", 40) : null;
+        _noteApp.Text = _queue.Heading(); _noteTitle.Text = n.Title; _noteTitle.Visibility = n.Title.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _noteBody.Text = CopyAndGo.Cut(n.Body, 1500); _noteBody.Visibility = n.Body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _noteLink.Visibility = n.Link == null ? Visibility.Collapsed : Visibility.Visible; _noteLinkText.Text = n.Link == null ? "" : CopyAndGo.PrettyLink(n.Link);
+        _noteButtons.Children.Clear(); _noteButtons.ColumnDefinitions.Clear(); _noteButtons.Visibility = _noteOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (_noteOpen)
+        {
+            var clear = Answer("Clear", false, () => { if (n.Live == null) _notes.Dismiss(n.Id); EndActivity(); }); var open = Answer("Open", true, GoToApp); open.Margin = new Thickness(8, 0, 0, 0);
+            _noteButtons.ColumnDefinitions.Add(new()); _noteButtons.ColumnDefinitions.Add(new()); Grid.SetColumn(open, 1); _noteButtons.Children.Add(clear); _noteButtons.Children.Add(open);
+        }
+        FitNote();
+    }
+    void OpenNote() { if (_queue.Current == null) return; _noteOpen = true; FillNote(); Kick(); Render(); Shorten(9000); }
+    void GoToApp()
+    {
+        if (_queue.Current is { } n) { if (n.AppId is { Length: > 0 } id) OpenApp(id); if (n.Live == null) _notes.Dismiss(n.Id); }
+        EndActivity(650);
+    }
+
+    // ------------------------------------------------------------ copy & go --
+    void ShowCopied(string text)
+    {
+        var t = text.Trim();
+        if (t == _lastCopy && Now - _lastCopyAt < 1000) return;
+        (_lastCopy, _lastCopyAt) = (t, Now);
+        if (CopyAndGo.Look(t) is not { } c) return;
+        _linkIcon.Kind = c.Kind switch { CopyKind.Link => "web-browser", CopyKind.Email => "mail-unread", CopyKind.Phone => "call-start", CopyKind.Secret => "dialog-password", _ => "edit-copy" };
+        _linkKind.Text = t == _fromPhone ? "FROM PHONE" : c.Heading; _linkText.Text = c.Shown;
+        _linkButtons.Children.Clear(); _linkButtons.Visibility = c.Actions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var a in c.Actions) _linkButtons.Children.Add(Suggestion(a.Label, a.Primary, () => { AppHost.Open(a.Uri); EndActivity(); }));
+        _linkMain = c.Actions.Count > 0 ? () => AppHost.Open(c.Actions[0].Uri) : null;
+        FitCopied(); ShowActivity("link", _s.CopyMs);
+    }
+
+    // ------------------------------------------------------------ music --
+    void OnMedia(NowPlaying? np, byte[]? art, bool newArt)
+    {
+        bool looks = np == null != (_np == null) || np != null && _np != null && (np.Playing, np.Title, np.Artist, np.AppId, np.CanPrev, np.CanNext) != (_np.Playing, _np.Title, _np.Artist, _np.AppId, _np.CanPrev, _np.CanNext);
+        _np = np; if (newArt) _art = art; if (np == null) _expanded = false;
+        if (looks || newArt) { FillPlayer(newArt); Render(); }
+    }
+    byte[]? _art;
+
+    void FillPlayer(bool cover)
+    {
+        if (_np is not { } n) return;
+        _player.Text = AppName(n.AppId).ToUpperInvariant(); _title.Text = n.Title; _artist.Text = n.Artist; _artist.Visibility = n.Artist.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ((Icon)_play.Content).Kind = n.Playing ? "media-playback-pause" : "media-playback-start"; _prev.IsEnabled = n.CanPrev; _next.IsEnabled = n.CanNext;
+        FitPlayer(); if (!cover) return;
+        var pic = Picture(_art, 192); Brush bars = Brushes.White;
+        foreach (var b in new[] { _artSmall, _artBig }) { b.Background = pic == null ? Dark : new ImageBrush(pic) { Stretch = Stretch.UniformToFill }; b.Child.Visibility = pic == null ? Visibility.Visible : Visibility.Hidden; }
+        if (pic != null)
+        {
+            var small = new FormatConvertedBitmap(new TransformedBitmap(pic, new ScaleTransform(16.0 / pic.PixelWidth, 16.0 / pic.PixelHeight)), PixelFormats.Bgra32, null, 0);
+            var px = new byte[small.PixelWidth * small.PixelHeight * 4]; small.CopyPixels(px, small.PixelWidth * 4, 0);
+            var (r, g, b) = Accent.From(px); bars = new SolidColorBrush(Color.FromRgb(r, g, b));
+        }
+        _barsSmall.Colour = _barsBig.Colour = _fill.Background = bars;
+    }
+
+    static string AppName(string id)
+    {
+        var app = id.Split('!', '\\')[^1]; if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app[..^4];
+        return app.Split('.')[^1];
+    }
+    static string Time(TimeSpan t) => $"{(int)t.TotalMinutes}:{t.Seconds:00}";
+    void Progress()
+    {
+        if (_np is not { } n) return;
+        var at = n.PositionNow; if (at < TimeSpan.Zero) at = TimeSpan.Zero; if (n.Length > TimeSpan.Zero && at > n.Length) at = n.Length;
+        _elapsed.Text = Time(at); _left.Text = n.Length > TimeSpan.Zero ? "-" + Time(n.Length - at) : "";
+        Slide(_fill, n.Length > TimeSpan.Zero ? _trackW * (at / n.Length) : 0, 250);
+    }
+
+    /// <summary>After the views were built anew: puts back what they showed.</summary>
+    void Refill()
+    {
+        FillPlayer(true); FillPrivacy(); if (_activity == "notif") FillNote(); else if (_activity.Length > 0) { _activityTimer.Stop(); _activity = ""; }
+    }
+
     static BitmapSource? Picture(byte[]? bytes, int size)
     {
         if (bytes == null) return null;
@@ -355,240 +500,9 @@ public sealed class IslandWindow : Window
         catch (Exception e) when (e is NotSupportedException or IOException or ArgumentException or InvalidOperationException or COMException) { return null; }
     }
 
-    void OnMedia(NowPlaying? np, byte[]? art, bool newArt)
-    {
-        bool looks = (np == null) != (_np == null) || np?.Playing != _np?.Playing;
-        _np = np;
-        if (np != null)
-        {
-            _title.Text = np.Title.Length > 0 ? np.Title : "Playing"; _artist.Text = np.Artist; _artist.Visibility = np.Artist.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            var app = np.AppId.Split('!', '\\')[^1]; if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app[..^4];
-            _player.Text = app.Split('.')[^1]; _play.Text = np.Playing ? "\uE769" : "\uE768"; _clock.Text = DateTime.Now.ToShortTimeString();
-            if (newArt)
-            {
-                var pic = Picture(art, 192);
-                foreach (var b in new[] { _artSmall, _artBig }) { b.Background = pic == null ? Dark : new ImageBrush(pic) { Stretch = Stretch.UniformToFill }; b.Child!.Visibility = pic == null ? Visibility.Visible : Visibility.Hidden; }
-                Brush bars = Brushes.White;
-                if (pic != null)
-                {
-                    var small = new FormatConvertedBitmap(new TransformedBitmap(pic, new ScaleTransform(24.0 / pic.PixelWidth, 24.0 / pic.PixelHeight)), PixelFormats.Bgra32, null, 0);
-                    var px = new byte[small.PixelWidth * small.PixelHeight * 4]; small.CopyPixels(px, small.PixelWidth * 4, 0);
-                    var (r, g, bl) = Accent.From(px); bars = new SolidColorBrush(Color.FromRgb(r, g, bl));
-                }
-                foreach (Rectangle x in _barsSmall.Children.OfType<Rectangle>().Concat(_barsBig.Children.OfType<Rectangle>())) x.Fill = bars;
-            }
-        }
-        if (looks) Render();
-    }
-
-    static string Time(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
-    void UpdateProgress()
-    {
-        if (_np is not { } n) return;
-        var at = n.PositionNow; if (at < TimeSpan.Zero) at = TimeSpan.Zero; if (n.Length > TimeSpan.Zero && at > n.Length) at = n.Length;
-        _elapsed.Text = Time(at); _left.Text = n.Length > TimeSpan.Zero ? "-" + Time(n.Length - at) : "";
-        _progress.Width = n.Length > TimeSpan.Zero ? 252 * (at / n.Length) : 0;
-    }
-
-    void OnNote(Note n)
-    {
-        if (!_s.Notifications || _full || _s.RespectDnd && _dnd == true) return;
-        if (_queue.Add(n)) { if (_activity is "" or "osd" or "status" or "charge" or "transfer") ShowNote(n, 0); }
-        else if (_activity == "notif") _noteApp.Text = Heading(_queue.Current!, 0);
-    }
-
-    string Heading(Note n, int skipped) => n.App + (skipped > 0 ? $" · {skipped} NEW" : "") + (_queue.Waiting > 0 ? $" · {_queue.Waiting} MORE" : "");
-
-    void ShowNote(Note n, int skipped)
-    {
-        _noteApp.Text = Heading(n, skipped); _noteTitle.Text = n.Title;
-        _noteBody.Text = CopyAndGo.Cut(n.Body, 600); _noteBody.Visibility = n.Body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var pic = Picture(n.Icon as byte[], 84);
-        _noteIcon.Background = pic == null ? Dark : new ImageBrush(pic) { Stretch = Stretch.Uniform };
-        _noteIcon.Child = pic == null ? new TextBlock { Text = "\uE7ED", FontFamily = Icons, FontSize = 18, Foreground = Grey, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } : null;
-        _noteLink.Visibility = n.Link == null ? Visibility.Collapsed : Visibility.Visible; if (n.Link != null) _noteLinkText.Text = CopyAndGo.PrettyLink(n.Link);
-        _view = _view == "notif" ? "" : _view; ShowActivity("notif", NoteQueue.ShowFor(n, _s.NotificationMs, _queue.Waiting > 0));
-    }
-
-    void EndNote(bool dismiss)
-    {
-        if (dismiss && _queue.Current is { } c) _notes.Dismiss(c.Id);
-        var (next, skipped) = _queue.Next();
-        if (next != null) ShowNote(next, skipped); else EndActivity();
-    }
-
-    void WatchVolume()
-    {
-        _volume?.Dispose(); _volume = null;
-        AppHost.Try("volume", () =>
-        {
-            _volume = new SpeakerVolume(null, (level, muted) => Dispatcher.BeginInvoke(() =>
-            {
-                bool changed = Math.Abs(level - _level) > .001 || muted != _muted; (_level, _muted) = (level, muted);
-                if (!changed || !_s.Volume) return;
-                int pct = (int)Math.Round(level * 100);
-                ShowOsd(muted ? "\uE74F" : pct == 0 ? "\uE992" : pct < 34 ? "\uE993" : pct < 67 ? "\uE994" : "\uE995", muted ? "Muted" : "Volume", muted ? 0 : pct);
-            }));
-            (_level, _muted) = (_volume.Level, _volume.Muted);
-        });
-    }
-
-    void ShowOsd(string icon, string label, int percent)
-    {
-        if (_activity is "notif" or "link") return;
-        _osdIcon.Text = icon; _osdLabel.Text = label; _osdPercent.Text = $"{percent}%"; Slide(_osdFill, 130 * percent / 100.0, 90);
-        ShowActivity("osd", 1600);
-    }
-    void Slide(Border fill, double w, int ms) => fill.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(ms)));
-
-    void ShowStatus(string icon, string label, string value, bool on)
-    {
-        if (_activity is "notif" or "link") return;
-        _statusIcon.Text = icon; _statusLabel.Text = label; _statusValue.Text = value; _statusValue.Foreground = on ? Green : Grey;
-        ShowActivity("status", 2600);
-    }
-
-    void CheckPower()
-    {
-        var p = System.Windows.Forms.SystemInformation.PowerStatus;
-        bool plugged = p.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online; int pct = (int)Math.Round(Math.Min(1, p.BatteryLifePercent) * 100);
-        bool battery = (p.BatteryChargeStatus & System.Windows.Forms.BatteryChargeStatus.NoSystemBattery) == 0;
-        if (_plugged is { } was && was != plugged && _s.Charging && battery) ShowCharge(plugged, pct);
-        _plugged = plugged;
-    }
-
-    void ShowCharge(bool plugged, int pct)
-    {
-        if (_activity is "notif" or "link") return;
-        _chargeIcon.Text = plugged ? "\uE945" : "\uE83F"; _chargeText.Text = plugged ? pct >= 100 ? "Charged" : "Charging" : "On battery"; _chargePercent.Text = $"{pct}%";
-        _chargeIcon.Foreground = _chargePercent.Foreground = plugged ? Green : pct <= 20 ? Red : Brushes.White;
-        ShowActivity("charge", 3000);
-    }
-
-    void SetUsing(Using u)
-    {
-        if (u == _using) return;
-        _using = u;
-        static Visibility V(bool b) => b ? Visibility.Visible : Visibility.Collapsed;
-        _mic.Visibility = V(u.Mic); _cam.Visibility = V(u.Camera); _hot.Visibility = V(u.Hotspot); _hotCount.Visibility = V(u.Hotspot && u.HotspotDevices > 0); _hotCount.Text = u.HotspotDevices.ToString();
-        var first = true; foreach (var i in new[] { _mic, _cam, _hot, _hotCount }) { i.Margin = new Thickness(first ? 0 : 8, 0, 0, 0); if (i.Visibility == Visibility.Visible) first = false; }
-        Render();
-    }
-
-    // ------------------------------------------------------------ copy & go --
-    nint Hook(nint h, int msg, nint w, nint l, ref bool handled)
-    {
-        if (msg == 0x031D) Dispatcher.BeginInvoke(DispatcherPriority.Background, OnCopied);     // WM_CLIPBOARDUPDATE
-        if (msg == 0x0021) { handled = true; return 3; }                                          // WM_MOUSEACTIVATE: MA_NOACTIVATE
-        return 0;
-    }
-
-    void OnCopied()
-    {
-        if (!_s.CopyAndGo || _full) return;
-        string text;
-        try
-        {
-            var d = Clipboard.GetDataObject();
-            if (d == null || !d.GetDataPresent(DataFormats.UnicodeText)) return;
-            // Password managers mark what they copy: say nothing at all about it.
-            if (d.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || d.GetDataPresent("Clipboard Viewer Ignore")) return;
-            if (d.GetDataPresent("CanIncludeInClipboardHistory") && d.GetData("CanIncludeInClipboardHistory") is MemoryStream m && m.Length >= 4 && m.ToArray().Take(4).All(b => b == 0)) return;
-            text = d.GetData(DataFormats.UnicodeText) as string ?? "";
-        }
-        catch (Exception e) when (e is COMException or ExternalException or OutOfMemoryException) { return; }      // another app has it open
-        ShowCopied(text);
-    }
-
-    void ShowCopied(string text)
-    {
-        var t = text.Trim();
-        if (t == _lastCopy && DateTime.UtcNow - _lastCopyAt < TimeSpan.FromSeconds(1)) return;
-        (_lastCopy, _lastCopyAt) = (t, DateTime.UtcNow);
-        if (CopyAndGo.Look(t) is not { } c) return;
-        _linkIcon.Text = c.Kind switch { CopyKind.Link => "\uE774", CopyKind.Email => "\uE715", CopyKind.Phone => "\uE717", CopyKind.Secret => "\uE72E", _ => "\uE8C8" };
-        _linkKind.Text = t == _fromPhone ? "FROM PHONE" : c.Heading; _linkText.Text = c.Shown;
-        _linkButtons.Children.Clear();
-        foreach (var a in c.Actions)
-        {
-            var label = T(12.7, "#FFFFFF", 700); label.Text = a.Label;
-            var b = Click(Pad(label, 14, 5), () => { AppHost.Open(a.Uri); EndActivity(); }, a.Primary ? Blue : Glass); b.Margin = new Thickness(_linkButtons.Children.Count > 0 ? 6 : 0, 0, 0, 0);
-            _linkButtons.Children.Add(b);
-        }
-        _linkMain = c.Actions.Count > 0 ? () => AppHost.Open(c.Actions[0].Uri) : null;
-        if (_activity == "notif") return;
-        ShowActivity("link", 5000);
-    }
-
-    // ------------------------------------------------------------ PhoneLink --
-    /// <summary>PhoneLink on this computer says how a transfer is going, and what was copied on the phone.</summary>
-    void ListenForPhone() => Task.Run(async () =>
-    {
-        while (true)
-        {
-            try
-            {
-                using var pipe = new NamedPipeServerStream("staad.Island", PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await pipe.WaitForConnectionAsync();
-                using var r = new StreamReader(pipe);
-                while (await r.ReadLineAsync() is { } line)
-                {
-                    if (line.Length > 200_000) break;
-                    var j = JsonDocument.Parse(line).RootElement;
-                    _ = Dispatcher.BeginInvoke(() => FromPhone(j));
-                }
-            }
-            catch (Exception e) when (e is IOException or JsonException) { }
-            catch (Exception e) { AppHost.Log($"PhoneLink messages: {e.Message}"); return; }
-        }
-    });
-
-    void FromPhone(JsonElement j)
-    {
-        string S(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
-        double N(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
-        bool B(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
-        if (S("copied") is { Length: > 0 } copied) { _fromPhone = copied.Trim(); return; }
-        bool sending = S("direction") == "send", finished = B("finished"), failed = B("failed"); double part = N("total") > 0 ? Math.Min(1, N("done") / N("total")) : 0;
-        var files = N("files") > 1 ? $" · {N("files")} files" : "";
-        _xferIcon.Text = finished ? failed ? "\uE783" : "\uE73E" : sending ? "\uE74A" : "\uE74B";
-        _xferLabel.Text = finished ? $"{(failed ? "Not " : "")}{(sending ? "Sent" : "Received")}{files}" : $"{(sending ? "To" : "From")} {(S("peer") is { Length: > 0 } p ? p : "phone")}{files}";
-        _xferPercent.Text = $"{Math.Round((finished && !failed ? 1 : part) * 100)}%"; _xferSpeed.Text = finished ? "" : S("speed");
-        _xferSpeed.Visibility = _xferSpeed.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _xferFill.Background = !finished ? Brushes.White : failed ? Red : Green;
-        Slide(_xferFill, 110 * (finished && !failed ? 1 : part), 400);
-        if (_activity is not ("" or "transfer") && !finished || _activity == "notif") return;
-        ShowActivity("transfer", finished ? 2600 : 5000);
-    }
-
-    /// <summary>Sample content, for checking the look: Island.exe --demo notif, or --demo all</summary>
-    public void Demo(string view)
-    {
-        string[] all = ["osd", "status", "charge", "transfer", "link", "text", "notif", "privacy", "compact", "expanded"];
-        int step = 0; bool cycle = view == "all";
-        void Go()
-        {
-            if (cycle) { if (step >= all.Length) return; view = all[step++]; _queue.Clear(); EndActivity(); }
-            switch (view)
-            {
-                case "compact" or "expanded":
- _second.Stop(); _expanded = view == "expanded";
-                    OnMedia(new NowPlaying("Spotify.exe", "Clair de Lune", "Claude Debussy", true, true, true, TimeSpan.FromSeconds(83), TimeSpan.FromSeconds(302), DateTime.UtcNow), null, true); break;
-                case "osd": ShowOsd("\uE994", "Volume", 62); break;
-                case "status": ShowStatus("\uE702", "WH-1000XM5", "Connected", true); break;
-                case "charge": ShowCharge(true, 74); break;
-                case "privacy": _second.Stop(); SetUsing(new Using(true, true, true, 2)); break;
-                case "link": ShowCopied("https://github.com/dotnet/wpf"); break;
-                case "text": ShowCopied("meeting notes from Tuesday"); break;
-                case "transfer": FromPhone(JsonDocument.Parse("""{"direction":"send","peer":"Pixel 8","files":3,"done":62,"total":100,"speed":"86 Mbit/s"}""").RootElement); break;
-                case "notif": OnNote(new Note(1, "Messages", "Asha", "Are we still on for lunch? The place near the station has a table at one, and here is the menu: https://example.com/menu")); OnNote(new Note(2, "Mail", "x", "y")); break;
-            }
-        }
-        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += (_, _) => { if (!cycle) t.Stop(); Go(); if (_activity.Length > 0) { _activityTimer.Interval = TimeSpan.FromMinutes(1); } }; t.Start();
-    }
-
     [DllImport("user32", EntryPoint = "GetWindowLongPtrW")] static extern nint GetWindowLongPtr(nint h, int i);
     [DllImport("user32", EntryPoint = "SetWindowLongPtrW")] static extern nint SetWindowLongPtr(nint h, int i, nint v);
     [DllImport("user32")] static extern bool SetWindowPos(nint h, nint after, int x, int y, int w, int hgt, uint flags);
     [DllImport("user32")] static extern bool AddClipboardFormatListener(nint h);
+    [DllImport("user32")] static extern uint GetDpiForWindow(nint h);
 }

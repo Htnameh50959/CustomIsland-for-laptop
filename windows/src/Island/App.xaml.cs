@@ -22,7 +22,6 @@ public partial class App : Application
         _settings = Settings.Load();
         if (Arg("--position") is { } at) _settings.Position = at;
         _island = new IslandWindow(_settings);
-        _island.OpenSettings += OpenSettings;
         _island.Show();
         _tray = AppHost.AddTray("Island", OpenSettings, ("Settings", OpenSettings), ("-", () => { }), ("Quit", Quit));
         // for taking pictures of every part with sample content: see windows/README.md

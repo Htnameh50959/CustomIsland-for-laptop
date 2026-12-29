@@ -56,7 +56,7 @@ public sealed class MediaWatcher(Settings s)
                 }
             _now = best;
             if (best == null) { _artKey = ""; Changed?.Invoke(null, null, false); return; }
-            var p = await best.TryGetMediaPropertiesAsync();
+            var p = await best.TryGetMediaPropertiesAsync(); if (string.IsNullOrEmpty(p.Title)) { _artKey = ""; Changed?.Invoke(null, null, false); return; }
             var t = best.GetTimelineProperties(); var c = best.GetPlaybackInfo().Controls;
             var np = new NowPlaying(best.SourceAppUserModelId, p.Title ?? "", p.Artist ?? "", bestPlays, c.IsPreviousEnabled, c.IsNextEnabled, t.Position - t.StartTime, t.EndTime - t.StartTime,
                 t.LastUpdatedTime.Year > 2000 ? t.LastUpdatedTime.UtcDateTime : DateTime.UtcNow);
@@ -113,8 +113,8 @@ public sealed class NotificationWatcher
         {
             _l = UserNotificationListener.Current;
             var a = await _l.RequestAccessAsync();
-            Say(a == UserNotificationListenerAccessStatus.Allowed ? "Windows lets Island read notifications."
-                : "Windows isn't letting Island read notifications. Turn on notification access for Island (or for desktop apps) below, then restart Island.");
+            Say(a == UserNotificationListenerAccessStatus.Allowed ? "On: Windows lets Island read notifications"
+                : "Windows isn't letting Island read notifications. Turn it on here for Island (or for desktop apps), then restart Island");
             if (a != UserNotificationListenerAccessStatus.Allowed) _l = null;
         }
         catch (Exception e) { _l = null; Say($"This Windows doesn't let Island read notifications ({e.Message.Trim()}). Everything else still works."); }
@@ -187,6 +187,20 @@ public static class SystemState
         }
     }
 
+    /// <summary>Whether the app's pop-ups are off in Windows' notification settings.</summary>
+    public static bool BannersOff(string? appId)
+    {
+        if (string.IsNullOrEmpty(appId)) return false;
+        try { using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\" + appId); return k?.GetValue("ShowBanner") is 0 || k?.GetValue("Enabled") is 0; }
+        catch (Exception e) when (e is IOException or System.Security.SecurityException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Which way of signing in was used last.</summary>
+    public static string UnlockedWith() => (Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI", "LastLoggedOnProvider", null) as string)?.ToUpperInvariant() switch
+    {
+        "{BEC09223-B018-416D-A0AC-523971B639F5}" => "Fingerprint", "{8AF662BF-65A0-4D0A-A540-A338A999D36F}" => "Face", "{D6886603-9D2F-4EB2-B667-1971041FA96B}" => "PIN", _ => "Password",
+    };
+
     static bool _noHotspot;
     public static (bool On, int Devices) Hotspot()
     {
@@ -219,22 +233,65 @@ public static class SystemState
     [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int state);
 }
 
+/// <summary>Something connected over Bluetooth, with the icon for its kind.</summary>
+public sealed record BluetoothThing(string Name, string Icon, string? Container);
+
 public sealed class BluetoothWatcher
 {
-    public event Action<string, bool>? Changed;
-    DeviceWatcher? _w;
-    readonly Dictionary<string, string> _names = [];
-    volatile bool _ready;
+    public event Action<BluetoothThing, bool>? Changed;
+    public event Action<string, int>? Battery;
+    const string ContainerId = "System.Devices.Aep.ContainerId", Level = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+    readonly List<DeviceWatcher> _all = [];
+    readonly Dictionary<string, BluetoothThing> _on = [];
 
-    public void Start() => AppHost.Try("Bluetooth devices", () =>
+    public void Start()
     {
-        _w = DeviceInformation.CreateWatcher(BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected));
-        _w.Added += (_, d) => { lock (_names) _names[d.Id] = d.Name; if (_ready) Changed?.Invoke(d.Name, true); };
-        _w.Removed += (_, d) => { string? n; lock (_names) _names.Remove(d.Id, out n); if (n != null) Changed?.Invoke(n, false); };
-        _w.Updated += (_, _) => { };
-        _w.EnumerationCompleted += (_, _) => _ready = true;
-        _w.Start();
+        Watch("Bluetooth devices", BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected), async id => { using var d = await BluetoothDevice.FromIdAsync(id); return Kind(d.ClassOfDevice.MajorClass, d.ClassOfDevice.MinorClass); });
+        Watch("Bluetooth LE devices", BluetoothLEDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected), async id => { using var d = await BluetoothLEDevice.FromIdAsync(id); return Kind(d.Appearance.Category, d.Appearance.SubCategory); });
+    }
+    void Watch(string what, string selector, Func<string, Task<string?>> kind) => AppHost.Try(what, () =>
+    {
+        bool ready = false; var w = DeviceInformation.CreateWatcher(selector, [ContainerId]);
+        w.Added += async (_, d) =>
+        {
+            bool fresh = ready;
+            try
+            {
+                if (await kind(d.Id) is not { } icon) return;
+                var x = new BluetoothThing(d.Name.Length > 0 ? d.Name : "Bluetooth device", icon, d.Properties.GetValueOrDefault(ContainerId)?.ToString()); lock (_on) _on[d.Id] = x;
+                if (fresh) Changed?.Invoke(x, true);
+            }
+            catch (Exception e) { AppHost.Log($"{what}: {e.Message}"); }
+        };
+        w.Removed += (_, d) => { BluetoothThing? x; lock (_on) _on.Remove(d.Id, out x); if (x != null) Changed?.Invoke(x, false); };
+        w.Updated += (_, _) => { };
+        w.EnumerationCompleted += (_, _) => ready = true;
+        w.Start(); _all.Add(w);
     });
+
+    /// <summary>Null for phones and computers: they're connected all the time, that's not news.</summary>
+    static string? Kind(BluetoothMajorClass major, BluetoothMinorClass minor) => major switch
+    {
+        BluetoothMajorClass.AudioVideo => "audio-headphones",
+        BluetoothMajorClass.Peripheral => ((int)minor & 0x10) != 0 ? "input-keyboard" : ((int)minor & 0x20) != 0 ? "input-mouse" : "bluetooth-active",
+        BluetoothMajorClass.Phone or BluetoothMajorClass.Computer or BluetoothMajorClass.NetworkAccessPoint or BluetoothMajorClass.Miscellaneous => null,
+        _ => "bluetooth-active",
+    };
+    // the Bluetooth list of appearances: 1 phone, 2 computer, 15 keyboards and mice (1 and 2), 33, 34 and 37 sound
+    static string? Kind(ushort category, ushort sub) => category switch { 0 or 1 or 2 => null, 15 => sub == 1 ? "input-keyboard" : sub is 2 or 5 ? "input-mouse" : "bluetooth-active", 33 or 34 or 37 => "audio-headphones", _ => "bluetooth-active" };
+
+    /// <summary>Windows learns the battery level a moment after the device connected.</summary>
+    public async void AskBattery(BluetoothThing d)
+    {
+        if (!Guid.TryParse(d.Container, out var box)) return;
+        try
+        {
+            await Task.Delay(2500);
+            foreach (var x in await DeviceInformation.FindAllAsync($"System.Devices.ContainerId:=\"{{{box}}}\"", [Level], DeviceInformationKind.Device))
+                if (x.Properties.GetValueOrDefault(Level) is byte level) { Battery?.Invoke(d.Name, level); return; }
+        }
+        catch (Exception e) { AppHost.Log($"battery of a Bluetooth device: {e.Message}"); }
+    }
 }
 
 public sealed class BrightnessWatcher
