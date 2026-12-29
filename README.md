@@ -43,6 +43,8 @@ Size, roundness, animation speed, hover delays, how long each pop-out stays, Do 
 
 ## Install
 
+**One file for Windows and Linux:** [Install-CustomIsland.cmd](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/Install-CustomIsland.cmd) finds the newest version for the computer it runs on, checks it and installs it. In Windows double-click it. In Linux (Ubuntu, Mint, Debian, GleamOS) run `bash Install-CustomIsland.cmd` in its folder.
+
 You need GNOME's `glib-compile-schemas` (installed with GNOME).
 
 ```sh
