@@ -37,6 +37,20 @@ Check ($text -match 'Notifications') 'and shows its settings'
 $m = $null; Check ([Threading.Mutex]::TryOpenExisting('Local\Island-running', [ref]$m)) 'says that it is running'; if ($m) { $m.Dispose() }
 Check ((Get-ItemProperty $run).Island -eq "`"$exe`" --tray") 'starts with Windows'
 
+# PhoneLink hands its notifications over, and the buttons answer it.
+Add-Type 'using System.Runtime.InteropServices; public static class Mouse { [DllImport("user32")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e); }'
+function Find($name) { Windows $app.Id | ForEach-Object { $_.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), $name)) } | Select-Object -First 1 }
+try {
+  $pipe = New-Object System.IO.Pipes.NamedPipeClientStream '.', 'staad.Island.notes', 'InOut', 'Asynchronous'; $pipe.Connect(3000)
+  $r = New-Object System.IO.StreamReader $pipe; $w = New-Object System.IO.StreamWriter $pipe; $w.AutoFlush = $true
+  $w.Write('{"app":"Chat","title":"Asha","text":"Lunch?","reply":true,"open":true,"dismiss":true}' + "`n")
+  $said = $r.ReadLineAsync(); Check ($said.Wait(4000) -and $said.Result -eq 'shown') 'shows a notification from PhoneLink'
+  Start-Sleep 2; $at = (Find 'Asha').Current.BoundingRectangle; [Mouse]::SetCursorPos([int]($at.X + 5), [int]($at.Y + 5)) | Out-Null; Start-Sleep -Milliseconds 300
+  [Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 2; Shot 'from-phone'
+  $b = Find 'Dismiss'; $said = $r.ReadLineAsync(); $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Check ($said.Wait(4000) -and $said.Result -eq 'dismiss') 'and tells PhoneLink which button was pressed'; $pipe.Dispose()
+} catch { Check $false "PhoneLink's notifications: $_" }
+
 Set-Content "$data\keep.txt" 'x'; if (-not (Test-Path $run)) { New-Item $run | Out-Null }; Set-ItemProperty $run Island '"C:\old\Island.exe" --tray'
 $p = Start-Process $Setup '/S' -PassThru -Wait
 Check ($p.ExitCode -eq 0 -and $app.HasExited) 'an update closes the running app'

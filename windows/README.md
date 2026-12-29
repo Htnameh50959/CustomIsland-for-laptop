@@ -32,6 +32,8 @@ Without a taskbar along the top or bottom (or while it hides itself) the island 
 * **"Side of the clock".** There is no room to the right of the clock.
 * **The keyboard shortcut** GNOME has for the notification on screen (Super+N).
 
+Notifications from the phone come straight from PhoneLink (1.2.3 or newer), with Dismiss, Reply and Open on phone. When the island isn't running, or doesn't show notifications at the moment, PhoneLink sends a normal Windows notification instead.
+
 Text is in Windows' own font, as it is in GNOME's on Linux. The clipboard goes to the phone through PhoneLink itself.
 
 ## Building

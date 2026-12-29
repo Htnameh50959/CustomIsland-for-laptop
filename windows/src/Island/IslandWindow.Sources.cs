@@ -46,7 +46,7 @@ public sealed partial class IslandWindow
             _statusValue.Text = $"{level}%"; _statusValue.Foreground = level <= 20 ? Red : Green; Render();
         });
         _bright.Changed += v => Dispatcher.BeginInvoke(() => { if (_s.Volume && !_full) ShowOsd("display-brightness", null, v / 100.0); });
-        _bt.Start(); _bright.Start(); WatchVolume(); ListenForPhone();
+        _bt.Start(); _bright.Start(); WatchVolume(); ListenForPhone(); ListenForNotes();
         SystemEvents.PowerModeChanged += (_, _) => Dispatcher.BeginInvoke(CheckPower);
         SystemEvents.SessionSwitch += (_, e) => { if (e.Reason == SessionSwitchReason.SessionUnlock) Dispatcher.BeginInvoke(ShowUnlocked); };
         CheckPower();
@@ -195,6 +195,53 @@ public sealed partial class IslandWindow
         bool B(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
         if (S("copied") is { Length: > 0 } copied) { _fromPhone = copied.Trim(); return; }
         ShowTransfer(S("direction") == "send", B("finished"), B("failed"), N("done"), N("total"), S("peer"), (int)N("files"), S("speed"));
+    }
+
+    /// <summary>A notification PhoneLink handed over, and how to tell it what was chosen.</summary>
+    sealed record PhoneNote(bool Reply, bool Open, bool Dismiss, Action<string> Tell);
+    readonly Dictionary<uint, PhoneNote> _phoneNotes = []; uint _phoneId = 0x8000_0000;
+
+    /// <summary>PhoneLink offers its notifications here, one per connection, and shows them itself unless the answer is "shown". Closing the connection takes one back.</summary>
+    void ListenForNotes() => Task.Run(async () =>
+    {
+        while (true)
+        {
+            try
+            {
+                var pipe = new NamedPipeServerStream("staad.Island.notes", PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                try { await pipe.WaitForConnectionAsync(); } catch { pipe.Dispose(); throw; }
+                _ = Talk(pipe);
+            }
+            catch (IOException) { await Task.Delay(500); }
+            catch (Exception e) { AppHost.Log($"PhoneLink notifications: {e.Message}"); return; }
+        }
+    });
+
+    async Task Talk(NamedPipeServerStream pipe)
+    {
+        uint id = 0;
+        using (pipe) try
+            {
+                using var r = new StreamReader(pipe); using var soon = new CancellationTokenSource(2000);
+                if (await r.ReadLineAsync(soon.Token) is not { } line) return;
+                var j = JsonDocument.Parse(line).RootElement;
+                void Tell(string what) { try { pipe.Write(System.Text.Encoding.UTF8.GetBytes(what + "\n")); } catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { } }
+                id = await Dispatcher.InvokeAsync(() => FromPhone(j, Tell)); Tell(id != 0 ? "shown" : "no");
+                if (id != 0) await r.ReadLineAsync();       // until PhoneLink hangs up
+            }
+            catch (Exception e) when (e is IOException or JsonException or OperationCanceledException or ObjectDisposedException) { }
+        if (id != 0) _ = Dispatcher.BeginInvoke(() => { _phoneNotes.Remove(id); if (_queue.Remove(id) && _activity == "notif") EndActivity(); });
+    }
+
+    /// <summary>Its number, or 0 when notifications aren't shown now.</summary>
+    uint FromPhone(JsonElement j, Action<string> tell)
+    {
+        string S(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+        bool B(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
+        byte[]? icon = null; try { if (S("icon").Length > 0) icon = Convert.FromBase64String(S("icon")); } catch (FormatException) { }
+        uint id = _phoneId = _phoneId == uint.MaxValue ? 0x8000_0000 : _phoneId + 1; _phoneNotes[id] = new(B("reply"), B("open"), B("dismiss"), tell);
+        if (OnNote(new Note(id, S("app"), S("title"), S("text"), "", icon))) return id;
+        _phoneNotes.Remove(id); return 0;
     }
 
     // ------------------------------------------------------------ sample content --

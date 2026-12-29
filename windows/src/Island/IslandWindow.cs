@@ -436,10 +436,11 @@ public sealed partial class IslandWindow : Window
     }
 
     // ------------------------------------------------------------ notifications --
-    void OnNote(Note n)
+    /// <summary>False when it won't be shown.</summary>
+    bool OnNote(Note n)
     {
-        if (!_s.Notifications || _s.RespectDnd && _dnd == true || _s.RespectAppSettings && SystemState.BannersOff(n.AppId)) return;
-        if (_full) { _queue.Hold(n); return; }
+        if (!_s.Notifications || _s.RespectDnd && _dnd == true || _s.RespectAppSettings && SystemState.BannersOff(n.AppId)) return false;
+        if (_full) { _queue.Hold(n); return true; }
         // the island may be showing something else at the moment: that one gives way
         switch (_queue.Arrive(n, Now))
         {
@@ -447,6 +448,7 @@ public sealed partial class IslandWindow : Window
             case Arrival.Replaces: Present(true); break;
             default: Present(false); break;
         }
+        return true;
     }
     void NextNote() { if (_activity.Length == 0 && !_full && _queue.Next(Now) != null) Present(false); }
 
@@ -475,8 +477,14 @@ public sealed partial class IslandWindow : Window
         _noteButtons.Children.Clear(); _noteButtons.ColumnDefinitions.Clear(); _noteButtons.Visibility = _noteOpen ? Visibility.Visible : Visibility.Collapsed;
         if (_noteOpen)
         {
-            var clear = Answer("Clear", false, () => { if (n.Live == null) _notes.Dismiss(n.Id); EndActivity(); }); var open = Answer("Open", true, GoToApp); open.Margin = new Thickness(8, 0, 0, 0);
-            _noteButtons.ColumnDefinitions.Add(new()); _noteButtons.ColumnDefinitions.Add(new()); Grid.SetColumn(open, 1); _noteButtons.Children.Add(clear); _noteButtons.Children.Add(open);
+            void Button(string label, bool primary, Action run) { var b = Answer(label, primary, run); int at = _noteButtons.Children.Count; if (at > 0) b.Margin = new Thickness(8, 0, 0, 0); _noteButtons.ColumnDefinitions.Add(new()); Grid.SetColumn(b, at); _noteButtons.Children.Add(b); }
+            if (_phoneNotes.TryGetValue(n.Id, out var phone))
+            {
+                Button(phone.Dismiss ? "Dismiss" : "Clear", false, () => { if (phone.Dismiss) phone.Tell("dismiss"); EndActivity(); });
+                if (phone.Reply) Button("Reply", !phone.Open, () => { phone.Tell("reply"); EndActivity(); });
+                if (phone.Open) Button("Open on phone", true, GoToApp);
+            }
+            else { Button("Clear", false, () => { if (n.Live == null) _notes.Dismiss(n.Id); EndActivity(); }); Button("Open", true, GoToApp); }
         }
         FitNote();
         // read out by a screen reader
@@ -486,7 +494,8 @@ public sealed partial class IslandWindow : Window
     void OpenNote() { if (_queue.Current == null) return; _noteOpen = true; FillNote(); Kick(); Render(); Shorten(9000); }
     void GoToApp()
     {
-        if (_queue.Current is { } n) { if (n.AppId is { Length: > 0 } id) OpenApp(id); if (n.Live == null) _notes.Dismiss(n.Id); }
+        if (_queue.Current is { } p && p.Id >= 0x8000_0000) { if (_phoneNotes.TryGetValue(p.Id, out var phone) && phone.Open) phone.Tell("open"); }
+        else if (_queue.Current is { } n) { if (n.AppId is { Length: > 0 } id) OpenApp(id); if (n.Live == null) _notes.Dismiss(n.Id); }
         EndActivity(650);
     }
 
