@@ -3,3 +3,5 @@ schemas/gschemas.compiled
 # gnome-extensions pack output
 *.shell-extension.zip
 *.zip
+# packaging/build-deb.sh output
+/dist/

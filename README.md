@@ -54,6 +54,19 @@ cd CustomIsland-for-laptop
 
 Then **log out and back in**. On Wayland (the default on Ubuntu and Fedora) GNOME only loads new or updated extensions at login. On X11 you can instead press `Alt+F2`, type `r` and press Enter.
 
+### As a .deb package (Ubuntu 24.04, Mint 22, Debian 13 and newer)
+
+**[⬇ Download custom-island_1.0.0_all.deb](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.0.0/custom-island_1.0.0_all.deb)**, then `sudo apt install ./custom-island_1.0.0_all.deb` in the folder it's in. Or build it yourself:
+
+```sh
+packaging/build-deb.sh          # makes dist/custom-island_1.0.0_all.deb
+sudo apt install ./dist/custom-island_1.0.0_all.deb
+```
+
+Then log out and back in. Remove it with `sudo apt remove custom-island`.
+
+Installed from this folder before? Run `./uninstall.sh --keep-settings` first: those copies in your home folder would be used instead of the package's.
+
 ### Open the settings
 
 Open **Custom Island** from the app menu. It shows whether the island is running, turns it on or off, has every setting, and can uninstall it. GNOME's **Extensions** app opens the same settings.
