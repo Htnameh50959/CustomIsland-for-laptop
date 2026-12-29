@@ -8,12 +8,19 @@ import {programInvocationName} from 'system';
 
 import {SCHEMA} from './keys.js';
 import {addSettingsPages} from './settingsui.js';
+import {updateRow} from './updaterow.js';
 
 const APP_ID = 'io.github.Htnameh50959.CustomIsland';
 const HERE = Gio.File.new_for_uri(import.meta.url).get_parent();
 const file = name => HERE.resolve_relative_path(name).get_path();
 const metadata = JSON.parse(new TextDecoder().decode(GLib.file_get_contents(file('metadata.json'))[1]));
 const UUID = metadata.uuid;
+let installed = null;       // the package's version; null when it's not from the package
+try {
+    installed = new TextDecoder().decode(GLib.file_get_contents(file('VERSION'))[1]).trim();
+} catch {
+    // installed with install.sh
+}
 const inGnome = (GLib.getenv('XDG_CURRENT_DESKTOP') ?? '').split(':').includes('GNOME');
 
 function islandSettings() {
@@ -73,6 +80,8 @@ function describe(info, shell) {
         return ['Something went wrong', info.error || 'GNOME couldn’t start the island.'];
     if (info.state === 4)
         return ['Doesn’t fit this GNOME version', `Made for GNOME ${metadata['shell-version'].join(', ')}.`];
+    if (info.state === 1 && installed && info['version-name'] !== installed)
+        return ['Log out and back in', `Version ${installed} is installed. GNOME still runs the one from before.`];
     if (info.state === 1)
         return ['The island is on', 'It appears when there is something to show, such as music or a notification.'];
     return ['The island is off', 'Turn it on below.'];
@@ -119,7 +128,7 @@ function uninstall(window) {
 
 function islandPage(window) {
     const shell = shellSettings();
-    const page = new Adw.PreferencesPage({title: 'Island', icon_name: 'emblem-system-symbolic'});
+    const page = new Adw.PreferencesPage({title: 'Island', icon_name: 'preferences-system-symbolic'});
 
     const status = new Adw.ActionRow({title_lines: 0, subtitle_lines: 0, use_markup: false});
     const refresh = () => askShell(info => {
@@ -153,6 +162,17 @@ function islandPage(window) {
         return false;
     });
     refresh();
+
+    const row = updateRow(window, HERE, 'Htnameh50959/CustomIsland-for-laptop', 'custom-island', () => {
+        // The new version's own app
+        Gio.Subprocess.new(['sh', '-c', 'sleep 1; exec custom-island'], Gio.SubprocessFlags.NONE);
+        window.close();
+    });
+    if (row) {
+        const group = new Adw.PreferencesGroup({title: 'Updates'});
+        group.add(row);
+        page.add(group);
+    }
 
     const remove = new Gtk.Button({
         label: 'Uninstall…', halign: Gtk.Align.CENTER, margin_top: 12,

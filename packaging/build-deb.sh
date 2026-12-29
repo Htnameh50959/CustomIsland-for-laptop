@@ -3,7 +3,7 @@
 #   packaging/build-deb.sh [OUTPUT_FOLDER]      default: dist/
 set -euo pipefail
 umask 022
-VERSION=1.0.0
+VERSION=1.1.0
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(dirname "$HERE")"
 OUT="${1:-$SRC/dist}"; mkdir -p "$OUT"
@@ -13,16 +13,24 @@ UUID=custom-island@hemanth
 APP_ID=io.github.Htnameh50959.CustomIsland
 EXT="$ROOT/usr/share/gnome-shell/extensions/$UUID"
 
-install -D -m 644 -t "$EXT" "$SRC"/{extension,island,keys,motion,mpris,privacy,prefs,settingsui,app}.js \
+install -D -m 644 -t "$EXT" "$SRC"/{extension,island,keys,motion,mpris,privacy,prefs,settingsui,app,updaterow}.js \
     "$SRC"/{metadata.json,stylesheet.css}
 install -D -m 644 -t "$EXT/app" "$SRC/app/no-gnome.py"
 install -m 755 "$SRC/app/custom-island.sh" "$EXT/app/"
-install -m 755 "$HERE/uninstall.sh" "$HERE/extension-on.py" "$EXT/"
+install -m 755 "$HERE"/{uninstall.sh,extension-on.py,updates.py,install-update.sh} "$EXT/"
 install -D -m 644 -t "$EXT/schemas" "$SRC"/schemas/*.gschema.xml
 glib-compile-schemas --strict "$EXT/schemas"
 install -D -m 644 "$SRC/app/icon.svg" "$ROOT/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 install -D -m 644 -t "$ROOT/usr/share/doc/custom-island" "$SRC/README.md"
 install -m 644 "$SRC/LICENSE" "$ROOT/usr/share/doc/custom-island/copyright"
+
+# The app compares this with what GNOME runs, to say when to log out after an update
+python3 -I - "$EXT/metadata.json" "$VERSION" <<'PY'
+import json, pathlib, sys
+file = pathlib.Path(sys.argv[1])
+file.write_text(json.dumps(json.loads(file.read_text()) | {"version-name": sys.argv[2]}, indent=2) + "\n")
+PY
+echo "$VERSION" >"$EXT/VERSION"
 
 # The app's texts name install.sh, which a package doesn't have. Stops the build if they change.
 python3 -I - "$EXT" <<'PY'

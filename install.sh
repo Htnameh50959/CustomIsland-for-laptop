@@ -8,7 +8,7 @@ APP_ID="io.github.Htnameh50959.CustomIsland"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 DEST="$DATA/gnome-shell/extensions/$UUID"
 mkdir -p "$DEST/schemas" "$DEST/app" "$DATA/applications" "$DATA/icons/hicolor/scalable/apps"
-cp extension.js island.js keys.js motion.js mpris.js privacy.js prefs.js settingsui.js app.js \
+cp extension.js island.js keys.js motion.js mpris.js privacy.js prefs.js settingsui.js app.js updaterow.js \
    metadata.json stylesheet.css uninstall.sh "$DEST"/
 cp app/custom-island.sh app/no-gnome.py "$DEST/app/"
 cp schemas/*.gschema.xml "$DEST/schemas/"
