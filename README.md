@@ -16,7 +16,7 @@ Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer)
 | Call status | Phone / call notifications stay on the island while the call is active. |
 | Notifications | Show the sender's picture with the app's icon on its corner. Click to expand (Clear, Open and the app's own buttons), click again to open the app; right-click for the controls. Notifications that arrive together wait their turn ("· 2 MORE"); scroll over the island to skip to the next. Turn on **Stop GNOME banners** so they pop up only in the Island; they still stay in the notification list under the clock, and clearing one in the Island clears it there too. |
 | Questions with buttons | An urgent notification with buttons (PhoneLink's "wants to send you a file") opens at once and stays until you answer, close it or its app takes it back: over other cards, in Do Not Disturb, in front of a fullscreen app, and again after unlocking. Super+N takes the keyboard to its buttons. On the lock screen itself GNOME doesn't run the island. |
-| File transfers | PhoneLink's transfers, with a thin blue line while something else is showing. Hover for size, speed and time left. |
+| File transfers | Transfers an app reports to the island (today only PhoneLink on Windows does), with a thin blue line while something else is showing. Hover for size, speed and time left. |
 | Copy & Go | Recognises copied links, emails and phone numbers and offers **Open**, **Write**, **Call / Message / New contact**, or **Search / Translate**. Text that looks like a password is shown as dots, with no Search button; passwords copied from a password manager get no card at all. |
 | Smart suggestions | Action buttons for whatever you just copied. |
 | Volume / brightness | Replaces GNOME's OSD pop-up. |
