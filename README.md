@@ -111,6 +111,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 |---|---|
 | `extension.js` | Enables and disables the extension; rebuilds the island when layout settings change |
 | `island.js` | The island: views, spring animation, media, notifications, copy suggestions, OSD, charging |
+| `motion.js` | The spring, and how sizes and times are written |
 | `mpris.js` | Watches media players on the session bus |
 | `keys.js` | Maps the settings keys used by the extension and the settings window |
 | `prefs.js` | Settings window |
@@ -122,8 +123,8 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 
 ```sh
 gnome-extensions pack --force \
-  --extra-source=island.js --extra-source=keys.js --extra-source=mpris.js \
-  --extra-source=privacy.js
+  --extra-source=island.js --extra-source=keys.js --extra-source=motion.js \
+  --extra-source=mpris.js --extra-source=privacy.js
 ```
 
 This creates `custom-island@hemanth.shell-extension.zip`. Install it with `gnome-extensions install --force <zip>`, or upload it to extensions.gnome.org.

@@ -194,21 +194,22 @@ public sealed partial class IslandWindow
         double N(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
         bool B(string k) => j.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
         if (S("copied") is { Length: > 0 } copied) { _fromPhone = copied.Trim(); return; }
-        ShowTransfer(S("direction") == "send", B("finished"), B("failed"), N("total") > 0 ? Math.Clamp(N("done") / N("total"), 0, 1) : 0, S("peer"), (int)N("files"), S("speed"));
+        ShowTransfer(S("direction") == "send", B("finished"), B("failed"), N("done"), N("total"), S("peer"), (int)N("files"), S("speed"));
     }
 
     // ------------------------------------------------------------ sample content --
     bool _demo;
     /// <summary>Shows one view with sample content and stays there, for looking at it: Island.exe --demo notif. The names are in windows/README.md.</summary>
-    public void Demo(string view)
+    public void Demo(string view, bool still)
     {
+        if (still) Animated = false;
         _demo = true; _s.HideWhenIdle = false;
         var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += (_, _) => { t.Stop(); Go(); }; t.Start();
         void Go()
         {
             switch (view)
             {
-                case "compact" or "expanded": OnMedia(new NowPlaying("Spotify.exe", "Clair de Lune", "Claude Debussy", true, true, true, TimeSpan.FromSeconds(83), TimeSpan.FromSeconds(302), DateTime.UtcNow), Cover(), true); Expand(view == "expanded"); break;
+                case "compact" or "expanded" or "expanded-long": OnMedia(new NowPlaying("Spotify.exe", view == "expanded-long" ? "A two hour mix" : "Clair de Lune", "Claude Debussy", true, true, true, TimeSpan.FromSeconds(83), TimeSpan.FromSeconds(view == "expanded-long" ? 7500 : 302), DateTime.UtcNow), Cover(), true); Expand(view != "compact"); break;
                 case "osd": ShowOsd("audio-volume-medium", null, .62); break;
                 case "brightness": ShowOsd("display-brightness", null, .4); break;
                 case "charge": ShowCharge(74, false); break;
@@ -221,7 +222,10 @@ public sealed partial class IslandWindow
                 case "phone": ShowCopied("+91 98765 43210"); break;
                 case "text": ShowCopied("meeting notes from Tuesday"); break;
                 case "secret": ShowCopied("Tr0ub4dor3xyz"); break;
-                case "transfer": ShowTransfer(true, false, false, .62, "Pixel 8", 3, "86 Mbit/s"); break;
+                case "transfer" or "transfer-open" or "transfer-under":
+                    ShowTransfer(true, false, false, 55e6, 100e6, "Pixel 8", 3, "86 Mbit/s"); if (view == "transfer-open") Expand(true); if (view == "transfer-under") OnNote(new Note(1, "Messages", "Asha", "Are we still on for lunch?"));
+                    var more = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; more.Tick += (_, _) => { more.Stop(); ShowTransfer(true, false, false, 62e6, 100e6, "Pixel 8", 3, "86 Mbit/s"); }; more.Start(); break;
+                case "transfer-done": ShowTransfer(true, true, false, 100e6, 100e6, "Pixel 8", 3, ""); Expand(true); break;
                 case "notif" or "notif-open": OnNote(new Note(1, "Messages", "Asha", "Are we still on for lunch? The place near the station has a table at one, and here is the menu: https://example.com/menu")); if (view == "notif-open") OpenNote(); break;
                 case "call": OnNote(new Note(2, "Phone", "Mom", "Incoming call")); OnNote(new Note(3, "Mail", "Invoice", "")); _queue.Hold(new Note(4, "Mail", "x", "")); break;
             }

@@ -6,6 +6,7 @@
 //   osd       – volume / brightness / caps-lock etc. (replaces GNOME's OSD)
 //   notif     – incoming notification (replaces GNOME's banner); calls /
 //               navigation / timers stay as sticky live activities
+//   transfer  – files moving to or from the phone; hover for the details
 //   charge    – charger plugged in
 //   link      – Copy & Go: Open / Call / Message / New contact / Search / …
 //   privacy   – mic and/or camera in use (sticky while active)
@@ -31,6 +32,7 @@ import * as CtrlAltTab from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
 
 import {MprisWatcher} from './mpris.js';
 import {PrivacyMonitor} from './privacy.js';
+import {springAt, fmtSize, fmtLeft} from './motion.js';
 
 // ---------------------------------------------------------------- settings --
 // Defaults only: extension.js fills these from GSettings (see keys.js / prefs.js).
@@ -94,13 +96,6 @@ function enableUnredirect() {
         global.compositor.enable_unredirect();
     else
         Meta.enable_unredirect_for_display(global.display);
-}
-
-// Damped spring, 0 → 1 with a small (~6%) iOS-like overshoot.
-function spring(t) {
-    if (t >= 1)
-        return 1;
-    return 1 - Math.exp(-6.5 * t) * Math.cos(2.4 * Math.PI * t);
 }
 
 function fmtTime(us) {
@@ -177,6 +172,13 @@ class Bars {
     }
 
     tick(playing) {
+        if (!St.Settings.get().enable_animations) {
+            // still bars, uneven while something plays
+            this._bars.forEach((b, i) => {
+                b.height = Math.round(playing ? this._maxH * [0.5, 0.9, 0.65, 0.8, 0.45][i] : this._rest);
+            });
+            return;
+        }
         for (const b of this._bars) {
             const h = playing ? this._rest + Math.random() * (this._maxH - this._rest) : this._rest;
             b.ease({height: Math.round(h), duration: 300, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE});
@@ -233,6 +235,7 @@ class Island extends St.Widget {
             expanded: this._buildExpanded(),
             osd: this._buildOsd(),
             transfer: this._buildTransfer(),
+            transfercard: this._buildTransferCard(),
             status: this._buildStatus(),
             notif: this._buildNotif(),
             charge: this._buildCharge(),
@@ -246,6 +249,10 @@ class Island extends St.Widget {
             v.set_pivot_point(0.5, 0.5);
             this.add_child(v);
         }
+
+        // a transfer that goes on underneath whatever is showing
+        this._under = new St.Widget({style_class: 'ci-under', visible: false});
+        this.add_child(this._under);
 
         // clock
         this._clock = new GnomeDesktop.WallClock();
@@ -618,6 +625,8 @@ class Island extends St.Widget {
 
     // ------------------------------------------------------------ state --
     _desiredView() {
+        if (this._activity?.kind === 'transfer')
+            return this._expanded ? 'transfercard' : 'transfer';
         if (this._activity)
             return this._activity.kind;
         const p = this._privacy;
@@ -736,6 +745,7 @@ class Island extends St.Widget {
         const [w, h] = hide ? [2, 2] : this._sizeOf(kind);
         this._setShown(!hide);
         this._morphTo(w, h);
+        this._placeUnder();
         this._updateLoops();
     }
 
@@ -807,27 +817,40 @@ class Island extends St.Widget {
             return;
         this._target = [w, h];
 
-        if (this._timeline) {
-            this._timeline.stop();
-            this._timeline = null;
-        }
-        const [fw, fh] = [this.width, this.height];
-        if (!fw || !fh) {
+        const from = this._motion?.at() ?? [this.width, 0, this.height, 0];
+        this._timeline?.stop();
+        this._timeline = null;
+        this._motion = null;
+        if (!this.width || !this.height || !this._animated()) {
             this._applySize(w, h);
             return;
         }
+        const [fw, vw, fh, vh] = from;
+        const bounce = w * h > fw * fh;
         const tl = new Clutter.Timeline({actor: Main.layoutManager.uiGroup, duration: CONFIG.SPRING_MS});
+        const at = () => {
+            const t = tl.get_progress();
+            return [...springAt(fw, vw, w, t, bounce), ...springAt(fh, vh, h, t, bounce)];
+        };
         tl.connect('new-frame', () => {
-            const s = spring(tl.get_progress());
-            this._applySize(fw + (w - fw) * s, fh + (h - fh) * s);
+            const [nw, , nh] = at();
+            this._applySize(nw, nh);
         });
         tl.connect('completed', () => {
+            if (this._timeline !== tl)
+                return;
+            this._timeline = null;
+            this._motion = null;
             this._applySize(w, h);
-            if (this._timeline === tl)
-                this._timeline = null;
         });
         this._timeline = tl;
+        this._motion = {at};
         tl.start();
+    }
+
+    // GNOME's "Reduce animation" setting
+    _animated() {
+        return St.Settings.get().enable_animations;
     }
 
     _applySize(w, h) {
@@ -839,6 +862,17 @@ class Island extends St.Widget {
         if (mon)
             this.set_position(this._left(mon, w), this._top(mon));
         this._layoutViews();
+        this._placeUnder();
+    }
+
+    _placeUnder() {
+        const on = this._underway !== undefined && this._shown && !this._current?.startsWith('transfer');
+        this._under.visible = on;
+        if (!on)
+            return;
+        const round = Math.min(this.height / 2, this._px(CONFIG.MAX_RADIUS));
+        this._under.set_size(Math.max(2, Math.round((this.width - 2 * round) * this._underway)), this._px(2));
+        this._under.set_position(Math.round(round), this.height - this._px(3));
     }
 
     // re-place without resizing (clock moved, or side/gap setting changed)
@@ -891,7 +925,7 @@ class Island extends St.Widget {
     }
 
     _setExpanded(on) {
-        on = on && !!this._player;
+        on = on && (!!this._player || this._activity?.kind === 'transfer');
         if (on === this._expanded)
             return;
         this._expanded = on;
@@ -1459,6 +1493,17 @@ class Island extends St.Widget {
         this._xferSpeed.text = finished ? '' : (t.speed || '');
         this._xferSpeed.visible = !finished && !!t.speed;
         this._xferFill.set_style(finished && !t.failed ? 'background-color: #30d158;' : t.failed ? 'background-color: #ff453a;' : '');
+        this._fillTransferCard(t, frac);
+        this._underTimer = this._cancel(this._underTimer);
+        this._underway = finished ? undefined : frac;
+        if (!finished) {
+            this._underTimer = this._after(5000, () => { // no news: it stopped
+                this._underTimer = 0;
+                this._underway = undefined;
+                this._placeUnder();
+            });
+        }
+        this._placeUnder();
         const w = Math.round(this._px(110) * (finished && !t.failed ? 1 : frac));
         if (this._current === 'transfer')
             this._xferFill.ease({width: w, duration: 400, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
@@ -1468,6 +1513,68 @@ class Island extends St.Widget {
         if (this._activity && this._activity.kind !== 'transfer' && !finished)
             return;
         this._showActivity('transfer', finished ? 2600 : 5000);
+    }
+
+    // Hover over a transfer: what, how much, how fast, how long.
+    _buildTransferCard() {
+        const v = new St.BoxLayout({
+            style_class: 'ci-view', vertical: true, width: this._px(320),
+            style: 'padding: 16px 20px 14px 20px; spacing: 10px;',
+        });
+        const top = new St.BoxLayout({style: 'spacing: 14px;'});
+        this._cardIcon = new St.Icon({icon_size: 20});
+        this._cardDisc = new St.Bin({
+            style_class: 'ci-xfer-disc', width: this._px(40), height: this._px(40),
+            y_align: Clutter.ActorAlign.CENTER, child: this._cardIcon,
+        });
+        const text = new St.BoxLayout({vertical: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        this._cardTitle = this._label('ci-notif-title');
+        this._cardSize = this._label('ci-artist');
+        text.add_child(this._cardTitle);
+        text.add_child(this._cardSize);
+        this._cardPercent = this._label('ci-title');
+        top.add_child(this._cardDisc);
+        top.add_child(text);
+        top.add_child(this._cardPercent);
+        const track = new St.Widget({style_class: 'ci-track', width: this._px(280)});
+        this._cardFill = new St.Widget({style_class: 'ci-fill', width: 0});
+        track.add_child(this._cardFill);
+        const under = new St.BoxLayout();
+        this._cardSpeed = this._label('ci-time', {x_expand: true});
+        this._cardLeft = this._label('ci-time');
+        under.add_child(this._cardSpeed);
+        under.add_child(this._cardLeft);
+        v.add_child(top);
+        v.add_child(track);
+        v.add_child(under);
+        return v;
+    }
+
+    _fillTransferCard(t, frac) {
+        const now = GLib.get_monotonic_time() / 1e6;
+        const batch = `${t.direction} ${t.peer} ${t.files} ${t.total}`;
+        if (batch !== this._xferBatch || t.done < this._xferFrom.done) {
+            this._xferBatch = batch;
+            this._xferFrom = {at: now, done: t.done};
+        }
+        const [secs, moved] = [now - this._xferFrom.at, t.done - this._xferFrom.done];
+        const left = t.finished || t.paused ? ''
+            : fmtLeft(t.seconds_left > 0 ? t.seconds_left : secs > 0.8 && moved > 0 ? (t.total - t.done) * secs / moved : NaN);
+        const sending = t.direction === 'send';
+        const peer = t.peer || 'phone';
+        this._cardIcon.icon_name = this._xferIcon.icon_name;
+        this._cardDisc.set_style(`background-color: ${t.failed ? '#ff453a' : t.finished ? '#248a3d' : '#0a84ff'};`);
+        this._cardTitle.text = t.finished ? this._xferLabel.text : `${sending ? 'Sending to' : 'Receiving from'} ${peer}`;
+        this._cardSize.text = [t.files > 1 ? `${t.files} files` : '1 file',
+            t.finished && !t.failed ? fmtSize(t.total) : `${fmtSize(t.done)} of ${fmtSize(t.total)}`].join(' · ');
+        this._cardPercent.text = this._xferPercent.text;
+        this._cardSpeed.text = t.paused ? 'Paused' : t.finished ? '' : t.speed || '';
+        this._cardLeft.text = left;
+        this._cardFill.set_style(t.failed ? 'background-color: #ff453a;' : t.finished ? 'background-color: #30d158;' : '');
+        this._cardFill.ease({
+            width: Math.round(this._px(280) * (t.finished && !t.failed ? 1 : frac)),
+            duration: this._current === 'transfercard' ? 400 : 0, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        });
     }
 
     showOsd(icon, label, level, maxLevel) {
@@ -1922,6 +2029,8 @@ class Island extends St.Widget {
 
     // a quick swell-and-settle, like the island reacting to something new
     _kick() {
+        if (!this._animated())
+            return;
         this.set_pivot_point(0.5, 0.5);
         this.remove_transition('scale-x');
         this.remove_transition('scale-y');

@@ -24,7 +24,6 @@ namespace IslandApp;
 public sealed partial class IslandWindow : Window
 {
     const double AreaWidth = 720, AreaHeight = 620;
-    const int Live = NoteQueue.LiveMs;
 
     readonly Settings _s;
     // pill: the shape; stage: the views, cut off at the pill's edge
@@ -32,6 +31,7 @@ public sealed partial class IslandWindow : Window
     readonly Canvas _stage = new();
     readonly Border _back = new() { Background = new LinearGradientBrush(Color.FromArgb(240, 30, 30, 36), Color.FromArgb(247, 4, 4, 6), 90) }, _rim = new() { BorderThickness = new Thickness(1), BorderBrush = Hex("#24FFFFFF"), IsHitTestVisible = false };
     readonly Glow _glow = new();
+    readonly Border _under = new() { Height = 2, CornerRadius = new CornerRadius(1), Background = Blue, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 1), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     readonly Dictionary<string, FrameworkElement> _views = [];
     string _view = "", _activity = "";
     bool _sticky, _expanded, _over, _full, _shown;
@@ -43,13 +43,13 @@ public sealed partial class IslandWindow : Window
 
     // the parts of the views that change
     TextBlock _idleClock = null!, _compactClock = null!, _player = null!, _title = null!, _artist = null!, _elapsed = null!, _left = null!, _osdLabel = null!, _osdPercent = null!, _xferLabel = null!, _xferPercent = null!, _xferSpeed = null!,
-        _statusTitle = null!, _statusValue = null!, _chargeText = null!, _chargePercent = null!, _noteApp = null!, _noteTitle = null!, _noteBody = null!, _noteLinkText = null!, _linkKind = null!, _linkText = null!, _hotCount = null!;
-    Border _artSmall = null!, _artBig = null!, _fill = null!, _osdFill = null!, _xferFill = null!, _noteIcon = null!;
+        _statusTitle = null!, _statusValue = null!, _chargeText = null!, _chargePercent = null!, _noteApp = null!, _noteTitle = null!, _noteBody = null!, _noteLinkText = null!, _linkKind = null!, _linkText = null!, _hotCount = null!, _cardTitle = null!, _cardSize = null!, _cardPercent = null!, _cardSpeed = null!, _cardLeft = null!;
+    Border _artSmall = null!, _artBig = null!, _fill = null!, _osdFill = null!, _xferFill = null!, _noteIcon = null!, _cardDisc = null!, _cardFill = null!;
     Grid _track = null!, _osdTrack = null!, _noteButtons = null!;
     Bars _barsSmall = null!, _barsBig = null!;
     Button _prev = null!, _play = null!, _next = null!, _noteLink = null!, _noteClose = null!, _linkClose = null!;
     Box _controls = null!, _linkButtons = null!;
-    Icon _osdIcon = null!, _xferIcon = null!, _statusIcon = null!, _linkIcon = null!, _mic = null!, _cam = null!, _hot = null!;
+    Icon _osdIcon = null!, _xferIcon = null!, _statusIcon = null!, _linkIcon = null!, _mic = null!, _cam = null!, _hot = null!, _cardIcon = null!;
     double _trackW;
     bool _noteOpen;
     Action? _linkMain;
@@ -61,12 +61,12 @@ public sealed partial class IslandWindow : Window
         ShowInTaskbar = false; Topmost = true; ShowActivated = false; Width = AreaWidth; Height = AreaHeight; Focusable = false; UseLayoutRounding = true;
         FontFamily = Look.Font; Foreground = Brushes.White;
 
-        var inside = new Grid { Children = { _back, _glow, _stage, _rim } }; _pill.Children.Add(inside);
+        var inside = new Grid { Children = { _back, _glow, _stage, _under, _rim } }; _pill.Children.Add(inside);
         _pill.SizeChanged += (_, e) =>
         {
             double r = Math.Min(e.NewSize.Height / 2, _s.MaxRadius);
             _back.CornerRadius = _rim.CornerRadius = new CornerRadius(r); _glow.Radius = r; inside.Clip = new RectangleGeometry(new Rect(e.NewSize), r, r);
-            LayViews();
+            LayViews(); PlaceUnder();
         };
         Content = new Grid { Children = { _pill } };
         Build();
@@ -78,6 +78,7 @@ public sealed partial class IslandWindow : Window
         _pill.MouseWheel += (_, e) => Scrolled(e.Delta > 0);
         _activityTimer.Tick += (_, _) => Expire();
         _nextTimer.Tick += (_, _) => { _nextTimer.Stop(); NextNote(); };
+        _stalled.Tick += (_, _) => { _stalled.Stop(); _underway = null; PlaceUnder(); };
         _bars.Tick += (_, _) => (_view == "expanded" ? _barsBig : _barsSmall).Tick(true);
 
         SourceInitialized += (_, _) =>
@@ -89,7 +90,7 @@ public sealed partial class IslandWindow : Window
             Place();
         };
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(LookForTaskbar);
-        SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(Place);
+        SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(() => { if (!_demo) Animated = SystemParameters.ClientAreaAnimation; Place(); });
         Loaded += async (_, _) => { Clock(); Render(); LookForTaskbar(); if (!_demo) await StartWatching(); };
     }
 
@@ -149,9 +150,9 @@ public sealed partial class IslandWindow : Window
         Add("compact", Pill(h, 4, 10, new Box(false, 14, _artSmall, _compactClock, _barsSmall) { Fill = _compactClock }));
 
         // the player
-        _artBig = Art(64, 14); _player = Text(8.5, "#636366", 600); _title = Text(11.5, weight: 700); _artist = Text(10, "#A1A1A6"); _barsBig = new Bars(5, 24);
+        _artBig = Art(64, 14); _player = Text(8.5, "#8E8E93", 600); _title = Text(11.5, weight: 700); _artist = Text(10, "#A1A1A6"); _barsBig = new Bars(5, 24);
         var words = new Box(true, 0, _player, _title, _artist) { VerticalAlignment = VerticalAlignment.Center };
-        _elapsed = Text(8.5, "#8E8E93", figures: true); _left = Text(8.5, "#8E8E93", figures: true); _elapsed.Width = _left.Width = 44;
+        _elapsed = Text(8.5, "#8E8E93", figures: true); _left = Text(8.5, "#8E8E93", figures: true); _left.TextAlignment = TextAlignment.Right;
         (_track, _fill) = Track(80); _track.Background = Brushes.Transparent;
         _prev = Control("Previous", Icon("media-skip-backward", 20), _media.Previous); _play = Control("Play or pause", Icon("media-playback-start", 28), _media.PlayPause); _next = Control("Next", Icon("media-skip-forward", 20), _media.Next);
         _controls = new Box(false, 26, _prev, _play, _next) { HorizontalAlignment = HorizontalAlignment.Center };
@@ -162,6 +163,12 @@ public sealed partial class IslandWindow : Window
 
         _xferIcon = Icon("go-up", 16); _xferLabel = Text(10, weight: 600); _xferPercent = Text(10, weight: 700, figures: true); _xferPercent.MinWidth = 38; _xferSpeed = Text(8.5, "#8E8E93", figures: true); (var xfer, _xferFill) = Track(110);
         Add("transfer", Pill(h + 8, 16, 16, new Box(false, 10, _xferIcon, _xferLabel, xfer, _xferPercent, _xferSpeed)));
+
+        // hover over a transfer: what, how much, how fast, how long
+        _cardIcon = Icon("go-up", 20); _cardDisc = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(20), Background = Blue, VerticalAlignment = VerticalAlignment.Center, Child = _cardIcon }; _cardIcon.HorizontalAlignment = HorizontalAlignment.Center; _cardIcon.VerticalAlignment = VerticalAlignment.Center;
+        _cardTitle = Text(10.5, weight: 700); _cardSize = Text(10, "#A1A1A6"); _cardPercent = Text(11.5, weight: 700); _cardSpeed = Text(8.5, "#8E8E93", figures: true); _cardLeft = Text(8.5, "#8E8E93", figures: true);
+        var cardWords = new Box(true, 0, _cardTitle, _cardSize) { VerticalAlignment = VerticalAlignment.Center }; (var cardTrack, _cardFill) = Track(280);
+        Add("transfercard", Pad(new Box(true, 10, new Box(false, 14, _cardDisc, cardWords, _cardPercent) { Fill = cardWords }, cardTrack, new Box(false, 0, _cardSpeed, _cardLeft) { Fill = _cardSpeed }), 20, 16, 20, 14)); _views["transfercard"].Width = 320;
 
         _statusIcon = Icon("bluetooth-active", 16); _statusTitle = Text(10, weight: 600); _statusValue = Text(10, weight: 600); _statusValue.HorizontalAlignment = HorizontalAlignment.Right;
         Add("status", Pill(h + 8, 12, 16, new Box(false, 10, _statusIcon, _statusTitle, new Border { Width = 28 }, _statusValue) { Fill = _statusValue }));
@@ -194,9 +201,9 @@ public sealed partial class IslandWindow : Window
     }
     void FitPlayer()
     {
-        double text = Math.Max(_player.Natural(), Math.Max(_title.Natural(), _artist.Natural()));
-        Wide("expanded", Math.Max(40 + 64 + 14 + text + 14 + _barsBig.Natural(), Math.Max(40 + 2 * 44 + 2 * 10 + 80, 40 + _controls.Natural())), 240, _s.ExpandedWidth);
-        _track.Width = _trackW = Math.Max(80, _views["expanded"].Width - 40 - 2 * 44 - 2 * 10);
+        double text = Math.Max(_player.Natural(), Math.Max(_title.Natural(), _artist.Natural())), time = _np?.Length.TotalHours >= 1 ? 60 : 44; _elapsed.Width = _left.Width = time;
+        Wide("expanded", Math.Max(40 + 64 + 14 + text + 14 + _barsBig.Natural(), Math.Max(40 + 2 * time + 2 * 10 + 80, 40 + _controls.Natural())), 240, _s.ExpandedWidth);
+        _track.Width = _trackW = Math.Max(80, _views["expanded"].Width - 40 - 2 * time - 2 * 10);
     }
     void FitNote()
     {
@@ -211,13 +218,14 @@ public sealed partial class IslandWindow : Window
     }
 
     // ------------------------------------------------------------ what to show --
-    string Wanted() => _activity.Length > 0 ? _activity : _using.Mic || _using.Camera || _using.Hotspot ? "privacy" : _np != null ? _expanded ? "expanded" : "compact" : "idle";
+    string Wanted() => _activity == "transfer" && _expanded ? "transfercard" : _activity.Length > 0 ? _activity : _using.Mic || _using.Camera || _using.Hotspot ? "privacy" : _np != null ? _expanded ? "expanded" : "compact" : "idle";
 
     void Render()
     {
         var kind = Wanted(); bool hide = _full || _s.HideWhenIdle && !Replaces && kind == "idle";
         if (kind != _view) Switch(kind);
-        var v = _views[kind]; v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        // through the window's own layout: measuring only the view misses what changed deeper inside
+        UpdateLayout(); var v = _views[kind]; v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         // hidden: it shrinks to a dot and fades out, and springs open again from there
         var (w, h) = hide ? (2, 2) : (Math.Ceiling(v.DesiredSize.Width), Math.Min(AreaHeight - 20, Math.Ceiling(v.DesiredSize.Height)));
         if (_shown == hide)
@@ -228,16 +236,40 @@ public sealed partial class IslandWindow : Window
         if (w != _toW || h != _toH)
         {
             (_toW, _toH) = (w, h);
-            foreach (var (p, to) in new[] { (WidthProperty, w), (HeightProperty, h) }) _pill.BeginAnimation(p, new DoubleAnimation(to, TimeSpan.FromMilliseconds(_s.AnimationMs)) { EasingFunction = new SpringEase() });
+            Morph();
         }
-        LayViews();
+        LayViews(); PlaceUnder();
         bool playing = _np is { Playing: true } && _shown && kind is "compact" or "expanded";
-        if (playing && !_bars.IsEnabled) _bars.Start();
+        if (playing && !_bars.IsEnabled) { _bars.Start(); (kind == "expanded" ? _barsBig : _barsSmall).Tick(true); }
         else if (!playing && _bars.IsEnabled) { _bars.Stop(); _barsSmall.Tick(false); _barsBig.Tick(false); }
         if (kind == "expanded") Progress();
     }
 
-    static DoubleAnimation Ease(double to, int ms, IEasingFunction? f = null, int after = 0) => new(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = f ?? new QuadraticEase(), BeginTime = TimeSpan.FromMilliseconds(after) };
+    // the pill's own movement: a spring that keeps the speed it already has (see Motion)
+    double _fromW, _speedW, _fromH, _speedH, _movedFor = 1; bool _bounce, _moving; TimeSpan _movedAt = TimeSpan.MinValue;
+    void Morph()
+    {
+        var (w, h) = Moved(); (_fromW, _speedW) = w; (_fromH, _speedH) = h;
+        _bounce = _toW * _toH > _fromW * _fromH; _aimW = _toW; _aimH = _toH; _movedFor = 0; _movedAt = TimeSpan.MinValue;
+        if (!Animated) { Stop(); return; }
+        if (!_moving) { _moving = true; CompositionTarget.Rendering += Frame; }
+    }
+    double _aimW = 2, _aimH = 2;
+    ((double, double) W, (double, double) H) Moved() => (Motion.Spring(_fromW, _speedW, _aimW, _movedFor, _bounce), Motion.Spring(_fromH, _speedH, _aimH, _movedFor, _bounce));
+    void Frame(object? _, EventArgs e)
+    {
+        var at = ((RenderingEventArgs)e).RenderingTime; if (at == _movedAt) return;       // WPF calls this more than once a frame
+        if (_movedAt != TimeSpan.MinValue) _movedFor += (at - _movedAt).TotalMilliseconds / Math.Max(1, _s.AnimationMs);
+        _movedAt = at; if (_movedFor >= 1) { Stop(); return; }
+        var (w, h) = Moved(); _pill.Width = Math.Max(2, Math.Round(w.Item1)); _pill.Height = Math.Max(2, Math.Round(h.Item1));
+    }
+    void Stop()
+    {
+        _movedFor = 1; if (_moving) { _moving = false; CompositionTarget.Rendering -= Frame; }
+        _pill.Width = _aimW; _pill.Height = _aimH;
+    }
+
+    static DoubleAnimation Ease(double to, int ms, IEasingFunction? f = null, int after = 0) => new(to, TimeSpan.FromMilliseconds(Animated ? ms : 0)) { EasingFunction = f ?? new QuadraticEase(), BeginTime = TimeSpan.FromMilliseconds(Animated ? after : 0) };
     static void Zoom(UIElement e, double to, int ms, IEasingFunction? f = null, int after = 0) { var t = (ScaleTransform)e.RenderTransform; t.BeginAnimation(ScaleTransform.ScaleXProperty, Ease(to, ms, f, after)); t.BeginAnimation(ScaleTransform.ScaleYProperty, Ease(to, ms, f, after)); }
 
     void Switch(string kind)
@@ -268,6 +300,7 @@ public sealed partial class IslandWindow : Window
     /// <summary>A quick swell-and-settle, like the island reacting to something new.</summary>
     void Kick()
     {
+        if (!Animated) return;
         var t = (ScaleTransform)_pill.RenderTransform; _pill.RenderTransformOrigin = new Point(.5, .5);
         foreach (var p in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
         {
@@ -307,7 +340,7 @@ public sealed partial class IslandWindow : Window
     void Hover(bool on) { _over = on; _hover.Stop(); _hover.Interval = TimeSpan.FromMilliseconds(Math.Max(1, on ? _s.HoverExpandMs : _s.HoverCollapseMs)); _hover.Start(); }
     void Expand(bool on)
     {
-        on = on && _np != null; if (on == _expanded) return;
+        on = on && (_np != null || _activity == "transfer"); if (on == _expanded) return;
         _expanded = on; Render();
     }
 
@@ -368,16 +401,38 @@ public sealed partial class IslandWindow : Window
         _mic.Visibility = V(_using.Mic); _cam.Visibility = V(_using.Camera); _hot.Visibility = V(_using.Hotspot); _hotCount.Visibility = V(_using.Hotspot && _using.HotspotDevices > 0); _hotCount.Text = _using.HotspotDevices.ToString();
     }
 
-    void ShowTransfer(bool sending, bool finished, bool failed, double part, string peer, int count, string speed)
+    void ShowTransfer(bool sending, bool finished, bool failed, double done, double total, string peer, int count, string speed)
     {
+        double part = total > 0 ? Math.Clamp(done / total, 0, 1) : 0;
         var files = count > 1 ? $" · {count} files" : "";
         _xferIcon.Kind = finished ? failed ? "dialog-error" : "object-select" : sending ? "go-up" : "go-down";
         _xferLabel.Text = finished ? $"{(failed ? "Not " : "")}{(sending ? "Sent" : "Received")}{files}" : $"{(sending ? "To" : "From")} {(peer.Length > 0 ? peer : "phone")}{files}";
         _xferPercent.Text = $"{Math.Round(part * 100)}%"; _xferSpeed.Text = finished ? "" : speed; _xferSpeed.Visibility = _xferSpeed.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _xferFill.Background = failed ? Red : finished ? Green : Brushes.White;
         Slide(_xferFill, 110 * (finished && !failed ? 1 : part), _view == "transfer" ? 400 : 0);
+
+        var batch = $"{sending} {peer} {count} {total}"; if (batch != _batch || done < _batchDone) (_batch, _batchAt, _batchDone) = (batch, Now, done);
+        double secs = (Now - _batchAt) / 1000, moved = done - _batchDone;
+        _cardIcon.Kind = _xferIcon.Kind; _cardDisc.Background = failed ? Red : finished ? Hex("#248A3D") : Blue; _cardPercent.Text = _xferPercent.Text;
+        _cardTitle.Text = finished ? _xferLabel.Text : $"{(sending ? "Sending to" : "Receiving from")} {(peer.Length > 0 ? peer : "phone")}";
+        _cardSize.Text = $"{(count > 1 ? $"{count} files" : "1 file")} · {(finished && !failed ? Say.Size(total) : $"{Say.Size(done)} of {Say.Size(total)}")}";
+        _cardSpeed.Text = _xferSpeed.Text; _cardLeft.Text = !finished && secs > .8 && moved > 0 ? Say.Left((total - done) * secs / moved) : "";
+        _cardFill.Background = _xferFill.Background; Slide(_cardFill, 280 * (finished && !failed ? 1 : part), _view == "transfercard" ? 400 : 0);
+
+        _stalled.Stop(); _underway = finished ? null : part; if (!finished && !_demo) _stalled.Start();
+        PlaceUnder();
         if (_activity is not ("" or "transfer") && !finished) return;       // it comes back after what's on screen
         ShowActivity("transfer", finished ? 2600 : 5000);
+    }
+
+    string _batch = ""; double _batchAt, _batchDone;
+    double? _underway;
+    readonly DispatcherTimer _stalled = new() { Interval = TimeSpan.FromSeconds(5) };      // no news: it stopped
+    /// <summary>A thin line along the bottom while files move and something else is showing.</summary>
+    void PlaceUnder()
+    {
+        bool on = _underway != null && _shown && !_view.StartsWith("transfer"); _under.Visibility = on ? Visibility.Visible : Visibility.Collapsed; if (!on) return;
+        double w = _pill.ActualWidth, round = Math.Min(_pill.ActualHeight / 2, _s.MaxRadius); _under.Margin = new Thickness(Math.Round(round), 0, 0, 1); _under.Width = Math.Max(2, Math.Round(Math.Max(0, w - 2 * round) * _underway!.Value));
     }
 
     // ------------------------------------------------------------ notifications --
@@ -424,6 +479,9 @@ public sealed partial class IslandWindow : Window
             _noteButtons.ColumnDefinitions.Add(new()); _noteButtons.ColumnDefinitions.Add(new()); Grid.SetColumn(open, 1); _noteButtons.Children.Add(clear); _noteButtons.Children.Add(open);
         }
         FitNote();
+        // read out by a screen reader
+        System.Windows.Automation.AutomationProperties.SetName(this, string.Join(", ", new[] { n.App, n.Title, n.Body }.Where(x => x.Length > 0)));
+        System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(this)?.RaiseNotificationEvent(System.Windows.Automation.AutomationNotificationKind.ItemAdded, System.Windows.Automation.AutomationNotificationProcessing.ImportantMostRecent, System.Windows.Automation.AutomationProperties.GetName(this), "island");
     }
     void OpenNote() { if (_queue.Current == null) return; _noteOpen = true; FillNote(); Kick(); Render(); Shorten(9000); }
     void GoToApp()
@@ -478,12 +536,11 @@ public sealed partial class IslandWindow : Window
         var app = id.Split('!', '\\')[^1]; if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app[..^4];
         return app.Split('.')[^1];
     }
-    static string Time(TimeSpan t) => $"{(int)t.TotalMinutes}:{t.Seconds:00}";
     void Progress()
     {
         if (_np is not { } n) return;
         var at = n.PositionNow; if (at < TimeSpan.Zero) at = TimeSpan.Zero; if (n.Length > TimeSpan.Zero && at > n.Length) at = n.Length;
-        _elapsed.Text = Time(at); _left.Text = n.Length > TimeSpan.Zero ? "-" + Time(n.Length - at) : "";
+        _elapsed.Text = Say.Time(at); _left.Text = n.Length > TimeSpan.Zero ? "-" + Say.Time(n.Length - at) : "";
         Slide(_fill, n.Length > TimeSpan.Zero ? _trackW * (at / n.Length) : 0, 250);
     }
 

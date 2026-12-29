@@ -22,7 +22,7 @@ public partial class App : Application
         _settings = Settings.Load();
         if (Arg("--position") is { } at) _settings.Position = at;
         _island = new IslandWindow(_settings);
-        if (e.Args.Contains("--demo")) _island.Demo(Arg("--demo") ?? "");      // for taking pictures of every view with sample content: see windows/README.md
+        if (e.Args.Contains("--demo")) _island.Demo(Arg("--demo") ?? "", e.Args.Contains("--still"));      // for taking pictures of every view with sample content: see windows/README.md
         _island.Show();
         _tray = AppHost.AddTray("Island", OpenSettings, ("Settings", OpenSettings), ("-", () => { }), ("Quit", Quit));
         if (Arg("--settings") is { } page) ShowSettings(page);

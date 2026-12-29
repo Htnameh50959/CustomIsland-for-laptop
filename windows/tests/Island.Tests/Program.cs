@@ -34,7 +34,11 @@ Is(For(N(1)), 4500, "short text: 4.5 s"); Is(For(N(1, new string('a', 900))), 14
 foreach (var (app, body, live) in new[] { ("Clock", "10 minutes are over", "TIMER"), ("Google Maps", "Turn left", "NAVIGATION"), ("WhatsApp (phone)", "hi", null), ("Phone (phone)", "Mom", "CALL"), ("Mail", "The pizza timer rang", "TIMER") })
     Is(N(1, body, app).Live, live, $"{app}: {live ?? "a message"}");
 
-Is(Motion.Spring(0), 0.0, "motion starts at rest"); Is(Motion.Spring(1), 1.0, "and ends in place"); Is(Enumerable.Range(0, 100).Max(i => Motion.Spring(i / 100.0)) is > 1.01 and < 1.12, true, "with a small bounce");
+Is(Motion.Spring(32, 0, 380, 0, true).At, 32.0, "motion starts where it is"); Is(Motion.Spring(32, 0, 380, 1, true), (380.0, 0.0), "and ends in place");
+Is(Enumerable.Range(0, 100).Max(i => Motion.Spring(32, 0, 380, i / 100.0, true).At) is > 385 and < 410, true, "growing overshoots a little"); Is(Enumerable.Range(0, 100).Min(i => Motion.Spring(380, 0, 32, i / 100.0, false).At) >= 32, true, "shrinking doesn't");
+var mid = Motion.Spring(32, 0, 380, .2, true); Is(Motion.Spring(mid.At, mid.Speed, 200, 0, true), mid, "a new target takes over the speed");
+Is(Say.Size(62e6), "62 MB", "a size"); Is(Say.Size(4.2e9), "4.2 GB", "a bigger one"); Is(Say.Left(12), "12 s left", "seconds left"); Is(Say.Left(4000), "1 h 7 min left", "hours left"); Is(Say.Left(double.NaN), "", "not known");
+Is(Say.Time(TimeSpan.FromSeconds(83)), "1:23", "a time"); Is(Say.Time(TimeSpan.FromSeconds(3753)), "1:02:33", "with hours");
 var px = new byte[400]; for (int i = 0; i < 400; i += 4) { px[i] = 20; px[i + 1] = 20; px[i + 2] = (byte)(i < 200 ? 120 : 20); px[i + 3] = 255; }
 var a = Accent.From(px); Is(a.R >= 205 && a.R > a.G * 2, true, $"accent of a dark red cover is bright red ({a})"); Is(Accent.From(new byte[400]), ((byte)255, (byte)255, (byte)255), "black cover gives white");
 foreach (var (id, show) in new[] { ("Spotify.exe", true), ("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", true), ("chrome.exe", false), ("MSEdge", false), ("Chrome", false), ("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", true), ("Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo", false), ("308046B0AF4A39CB", false) })

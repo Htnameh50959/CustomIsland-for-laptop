@@ -17,6 +17,7 @@ const wait = ms => new Promise(r => GLib.timeout_add(0, ms, () => {
 const themed = name => new Gio.ThemedIcon({name});
 const lines = [];
 let failed = 0;
+let started = false;
 function say(text) {
     lines.push(text);
     console.log(`ISLAND ${text}`);
@@ -330,6 +331,42 @@ const media = p => {
     isl()._onPlayersChanged();
 };
 
+// how the size gets from one view to the next, frame by frame
+async function motion() {
+    const track = async run => {
+        const seen = [];
+        const id = isl().connect('notify::width', () => seen.push([GLib.get_monotonic_time() / 1000, isl().width]));
+        await run();
+        await wait(900);
+        isl().disconnect(id);
+        return seen;
+    };
+    await test('motion', async () => {
+        const set = ext().stateObj._settings;
+        set.set_int('osd-ms', 8000);
+        const open = await track(() => isl().showOsd(themed('audio-volume-high-symbolic'), null, 0.4, 1));
+        const wide = isl().width;
+        check(open.length > 8 && Math.max(...open.map(x => x[1])) > wide + 2, `opening springs (${open.length} steps to ${wide})`);
+        const shut = await track(() => isl()._endActivity());
+        check(Math.min(...shut.map(x => x[1])) >= 2 && shut.every((x, i) => i === 0 || x[1] <= shut[i - 1][1]), 'closing settles without swinging');
+        const bent = await track(async () => {
+            isl().showOsd(themed('audio-volume-high-symbolic'), null, 0.4, 1);
+            await wait(150);
+            isl()._onCopied('https://github.com/dotnet/wpf');
+        });
+        // the biggest change of speed between two steps, against the fastest movement
+        const speed = bent.slice(1).map((x, i) => (x[1] - bent[i][1]) / Math.max(1, x[0] - bent[i][0]));
+        check(bent.length > 8 && bent.at(-1)[1] === isl().width, `interrupted, it goes on to the new size (${bent.length} steps, up to ${Math.max(...speed).toFixed(1)} px/ms)`);
+        set.reset('osd-ms');
+        const s = St.Settings.get();
+        s.inhibit_animations();
+        await wait(1000);
+        const still = await track(() => isl().showOsd(themed('audio-volume-high-symbolic'), null, 0.4, 1));
+        check(still.length <= 1, `with reduced animation it doesn't move (${still.length} step)`);
+        s.uninhibit_animations();
+    });
+}
+
 async function looks() {
     const set = ext().stateObj._settings;
     const end = async () => {
@@ -381,11 +418,21 @@ async function looks() {
     await take('expanded-long', 1500);
     isl()._setExpanded(false);
     media(null);
+    isl()._onNotification(note({body: 'Are we still on for lunch?'}));
     const half = {direction: 'send', peer: 'Pixel 8', files: 3, done: 62e6, total: 100e6, speed: '86 Mbit/s'};
+    isl().showTransfer(half);
+    await take('transfer-under');
+    await end();
     isl().showTransfer({...half, done: 40e6});
     await wait(1000);
     isl().showTransfer(half);
     await take('transfer');
+    isl().showTransfer(half);
+    isl()._setExpanded(true);
+    await take('transfer-open');
+    isl().showTransfer({...half, done: 100e6, finished: true});
+    await take('transfer-done', 700);
+    isl()._setExpanded(false);
     await end();
     set.set_string('position', 'beside-clock');
     await wait(700);
@@ -418,6 +465,9 @@ async function looks() {
 
 export default class IslandTest extends Extension {
     enable() {
+        if (started) // GNOME restarts later extensions when an earlier one is switched off
+            return;
+        started = true;
         this._run().catch(e => check(false, `stopped: ${e.message} ${e.stack}`)).finally(() => {
             say(failed ? `island: ${failed} FAILED` : 'island: all passed');
             GLib.file_set_contents(`${OUT}result.txt`, `${lines.join('\n')}\n\n${JSON.stringify(sizes, null, 1)}\n`);
@@ -430,8 +480,14 @@ export default class IslandTest extends Extension {
         await wait(5000);
         Main.overview.hide();
         await wait(1500);
+        // GNOME switches animations off without a graphics card; most people see them
+        const s = St.Settings.get();
+        if (!s.enable_animations)
+            s.uninhibit_animations();
+        say(`(animations are ${s.enable_animations ? 'on' : 'off'})`);
         await prompts();
         await others();
+        await motion();
         await looks();
         Main.extensionManager.disableExtension(UUID);
         await wait(500);

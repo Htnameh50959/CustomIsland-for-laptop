@@ -161,5 +161,8 @@
 .ci-notif-action-primary:active { background-color: #0060df; }
 
 /* ---------- file transfer (Notify Bridge) ---------- */
+/* a thin line along the bottom while files move and something else is showing */
+.ci-under { background-color: #0a84ff; border-radius: 1px; }
+.ci-xfer-disc { border-radius: 999px; color: #ffffff; }
 .ci-xfer-speed { color: #8e8e93; font-size: 8.5pt; font-feature-settings: "tnum"; }
 .ci-status-value { font-weight: 600; font-size: 10pt; }

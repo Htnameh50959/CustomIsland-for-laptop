@@ -12,14 +12,6 @@ using Icon = Adw.Icon;
 
 namespace IslandApp;
 
-/// <summary>island.js's spring as a WPF animation curve.</summary>
-sealed class SpringEase : EasingFunctionBase
-{
-    public SpringEase() => EasingMode = EasingMode.EaseIn;
-    protected override double EaseInCore(double t) => Motion.Spring(t);
-    protected override Freezable CreateInstanceCore() => new SpringEase();
-}
-
 /// <summary>GNOME's BoxLayout: one after the other with the same gap; hidden ones take no gap. The one marked Fill takes what's left.</summary>
 sealed class Box : Panel
 {
@@ -66,6 +58,12 @@ sealed class Bars : Panel
     public Brush Colour { set { foreach (Border b in Children) b.Background = value; } }
     public void Tick(bool playing)
     {
+        if (!Parts.Animated)
+        {
+            // still bars, uneven while something plays
+            for (int i = 0; i < Children.Count; i++) { Children[i].BeginAnimation(HeightProperty, null); ((Border)Children[i]).Height = playing ? Math.Round(_most * new[] { .5, .9, .65, .8, .45 }[i]) : 3; }
+            return;
+        }
         foreach (Border b in Children)
         {
             var a = new DoubleAnimation(playing ? Math.Round(3 + Dice.NextDouble() * (_most - 3)) : 3, TimeSpan.FromMilliseconds(300)) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
@@ -77,6 +75,8 @@ sealed class Bars : Panel
 /// <summary>stylesheet.css: the colours, text and buttons of the island.</summary>
 static class Parts
 {
+    /// <summary>Windows' "Animation effects" setting.</summary>
+    public static bool Animated { get; set; } = SystemParameters.ClientAreaAnimation;
     static readonly Dictionary<string, Brush> Brushes_ = [];
     public static Brush Hex(string c) { if (Brushes_.TryGetValue(c, out var b)) return b; b = (Brush)new BrushConverter().ConvertFromString(c)!; b.Freeze(); return Brushes_[c] = b; }
     public static readonly Brush Green = Hex("#30D158"), Orange = Hex("#FF9F0A"), Red = Hex("#FF453A"), Sky = Hex("#64D2FF"), Grey = Hex("#8E8E93"), Blue = Hex("#0A84FF"), Dark = Hex("#2C2C2E");

@@ -1,4 +1,6 @@
-param([string]$Exe, [string]$Out, [string]$What = 'all')
+# Photographs the settings pages and every island view with sample content, on a Windows machine meant for testing.
+#   powershell -File looks.ps1 <Island.exe> <folder for the pictures>
+param([string]$Exe, [string]$Out)
 New-Item -ItemType Directory -Force $Out | Out-Null
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution: $_" }
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
@@ -25,7 +27,10 @@ function View($name, $more, $corner) {
   Stop-Island; Start-Process $Exe "--tray $more"; Start-Sleep 5
   if ($corner) { Grab "island-$name" ($sw - 680) ($sh - 330) 680 330 } else { Grab "island-$name" ([int]($sw / 2 - 340)) 0 680 330 }
 }
-foreach ($v in 'idle', 'compact', 'expanded', 'osd', 'brightness', 'charge', 'status', 'dnd', 'unlocked', 'privacy', 'link', 'email', 'phone', 'text', 'secret', 'transfer', 'notif', 'notif-open', 'call') { View $v "--demo $v" }
+foreach ($v in 'idle', 'compact', 'expanded', 'osd', 'brightness', 'charge', 'status', 'dnd', 'unlocked', 'privacy', 'link', 'email', 'phone', 'text', 'secret', 'transfer', 'transfer-open', 'transfer-done', 'transfer-under', 'expanded-long', 'notif', 'notif-open', 'call') { View $v "--demo $v" }
 foreach ($v in 'idle', 'compact', 'notif', 'expanded') { View "beside-$v" "--position beside-clock --demo $v" $true; View "replace-$v" "--position replace-clock --demo $v" $true }
+View 'still-compact' '--demo compact --still'; View 'still-notif-open' '--demo notif-open --still'
 Stop-Island
+if (Select-String -Path "$env:LOCALAPPDATA\Island\log.txt" -Pattern 'CRASH|error:' -Quiet) { Write-Host 'FAIL  errors in the log'; $bad = 1 }
 Copy-Item "$env:LOCALAPPDATA\Island\log.txt" $Out -ErrorAction SilentlyContinue; Get-Content "$env:LOCALAPPDATA\Island\log.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40
+exit [int]$bad

@@ -7,6 +7,9 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 
 import {SCHEMA, KEYS} from './keys.js';
 
+// Titles and subtitles are markup: a bare "&" left the whole text empty.
+const plain = text => (text ?? '').replace(/&/g, '&amp;');
+
 export default class CustomIslandPrefs extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings(SCHEMA);
@@ -17,7 +20,7 @@ export default class CustomIslandPrefs extends ExtensionPreferences {
 
         // ---------------------------------------------------------- helpers --
         const toggle = (key, title, subtitle = '') => {
-            const row = new Adw.SwitchRow({title, subtitle});
+            const row = new Adw.SwitchRow({title: plain(title), subtitle: plain(subtitle)});
             settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
             return row;
         };
@@ -25,7 +28,7 @@ export default class CustomIslandPrefs extends ExtensionPreferences {
         // Number row. `scale` shows ms as seconds (1000) or leaves pixels as-is (1).
         const number = (key, title, subtitle, {min, max, step, scale = 1, digits = 0}) => {
             const row = new Adw.SpinRow({
-                title, subtitle, digits,
+                title: plain(title), subtitle: plain(subtitle), digits,
                 adjustment: new Gtk.Adjustment({
                     lower: min, upper: max, step_increment: step, page_increment: step * 10,
                 }),
@@ -49,7 +52,7 @@ export default class CustomIslandPrefs extends ExtensionPreferences {
             number(key, title, subtitle, {min, max, step});
 
         const group = (page, title, description, rows) => {
-            const g = new Adw.PreferencesGroup({title, description});
+            const g = new Adw.PreferencesGroup({title: plain(title), description: plain(description)});
             rows.forEach(r => g.add(r));
             page.add(g);
             return g;
@@ -61,7 +64,7 @@ export default class CustomIslandPrefs extends ExtensionPreferences {
         // Drop-down for a string key with fixed choices: [[value, label], ...]
         const choice = (key, title, subtitle, options) => {
             const row = new Adw.ComboRow({
-                title, subtitle,
+                title: plain(title), subtitle: plain(subtitle),
                 model: Gtk.StringList.new(options.map(([, label]) => label)),
             });
             const load = () => {

@@ -170,8 +170,40 @@ public sealed class NoteQueue
 
 public static class Motion
 {
-    /// <summary>A small spring: overshoots a little, then settles.</summary>
-    public static double Spring(double t) => t >= 1 ? 1 : 1 - Math.Exp(-6.5 * t) * Math.Cos(2.4 * Math.PI * t);
+    /// <summary>Place and speed at time t (0 → 1, the length of the animation; the speed is per that length). It starts
+    /// at the speed it already has. Growing overshoots a little; shrinking settles without swinging past. As in motion.js.</summary>
+    public static (double At, double Speed) Spring(double from, double speed, double to, double t, bool bounce)
+    {
+        if (t >= 1) return (to, 0);
+        double away = from - to;
+        if (bounce)
+        {
+            const double damp = 6.5, turn = 2.4 * Math.PI;
+            double side = (speed + damp * away) / turn, c = Math.Cos(turn * t), s = Math.Sin(turn * t), e = Math.Exp(-damp * t);
+            return (to + e * (away * c + side * s), e * (turn * (side * c - away * s) - damp * (away * c + side * s)));
+        }
+        const double calm = 9; double push = speed + calm * away, f = Math.Exp(-calm * t);
+        return (to + (away + push * t) * f, f * (push - calm * (away + push * t)));
+    }
+}
+
+public static class Say
+{
+    /// <summary>62000000 → 62 MB</summary>
+    public static string Size(double bytes)
+    {
+        string[] units = ["B", "kB", "MB", "GB", "TB"]; int i = 0;
+        for (; bytes >= 999.5 && i < units.Length - 1; i++) bytes /= 1000;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{(i > 1 && bytes < 9.95 ? bytes.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : Math.Round(bytes))} {units[i]}");
+    }
+    public static string Left(double s)
+    {
+        if (!double.IsFinite(s) || s < 0) return "";
+        if (s < 60) return $"{Math.Max(1, Math.Round(s))} s left";
+        long min = (long)Math.Round(s / 60); return min < 60 ? $"{min} min left" : $"{min / 60} h {min % 60} min left";
+    }
+    /// <summary>1:23, or 1:02:33</summary>
+    public static string Time(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes}:{t.Seconds:00}";
 }
 
 public static class Accent

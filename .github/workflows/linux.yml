@@ -12,8 +12,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gjs gir1.2-gtk-4.0 imagemagick dbus-x11 adwaita-icon-theme fonts-cantarell libglib2.0-bin gnome-shell gsettings-desktop-schemas gir1.2-soup-3.0 gir1.2-gnomedesktop-3.0 yaru-theme-gnome-shell librsvg2-common dconf-gsettings-backend libnotify-bin >/dev/null
-      - run: tests/shell.sh "$RUNNER_TEMP/shots"
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gjs gir1.2-gtk-4.0 gir1.2-adw-1 xvfb imagemagick dbus-x11 adwaita-icon-theme fonts-cantarell libglib2.0-bin gnome-shell gsettings-desktop-schemas gir1.2-soup-3.0 gir1.2-gnomedesktop-3.0 yaru-theme-gnome-shell librsvg2-common dconf-gsettings-backend libnotify-bin >/dev/null
+      - name: Test the island
+        run: tests/shell.sh "$RUNNER_TEMP/shots"
+      - name: Photograph the settings window
+        if: success() || failure()
+        run: xvfb-run -a -s "-screen 0 1000x1600x24" dbus-run-session bash tests/prefs.sh "$RUNNER_TEMP/shots"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
