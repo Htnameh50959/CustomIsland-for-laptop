@@ -26,6 +26,7 @@ Check (Test-Path $start) 'is in the Start menu'
 $r = Get-ItemProperty $reg -ErrorAction SilentlyContinue
 Check ($r.DisplayName -eq 'Island' -and (Get-Item $exe).VersionInfo.ProductVersion.StartsWith($r.DisplayVersion)) "is listed under installed apps ($($r.DisplayVersion))"
 
+New-Item -ItemType Directory -Force $data | Out-Null; Set-Content "$data\settings.json" '{"RespectDnd":false}'       # Do Not Disturb is on on these machines
 Start-Process $start
 $text = ''; for ($i = 0; $i -lt 40 -and $text -notmatch 'Notifications'; $i++) {
   Start-Sleep 1; $app = Get-Process Island -ErrorAction SilentlyContinue | Select-Object -First 1
