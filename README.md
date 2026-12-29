@@ -50,17 +50,13 @@ cd CustomIsland-for-laptop
 ./install.sh
 ```
 
-`install.sh` copies the extension to `~/.local/share/gnome-shell/extensions/custom-island@hemanth`, compiles its settings and enables it.
+`install.sh` copies the extension to `~/.local/share/gnome-shell/extensions/custom-island@hemanth`, compiles its settings, enables it and adds **Custom Island** to your app menu.
 
 Then **log out and back in**. On Wayland (the default on Ubuntu and Fedora) GNOME only loads new or updated extensions at login. On X11 you can instead press `Alt+F2`, type `r` and press Enter.
 
 ### Open the settings
 
-```sh
-gnome-extensions prefs custom-island@hemanth
-```
-
-or use the **Extensions** app.
+Open **Custom Island** from the app menu. It shows whether the island is running, turns it on or off, has every setting, and can uninstall it. GNOME's **Extensions** app opens the same settings.
 
 ### Update
 
@@ -74,12 +70,16 @@ Then log out and back in.
 
 ### Uninstall
 
+Press **Uninstall…** in the Custom Island app, or run:
+
 ```sh
-gnome-extensions disable custom-island@hemanth
-rm -rf ~/.local/share/gnome-shell/extensions/custom-island@hemanth
+./uninstall.sh                  # removes the island, its app and its settings
+./uninstall.sh --keep-settings  # leaves your settings for a later install
 ```
 
 ## If it isn't working
+
+**Gleam OS, KDE, Cinnamon or another desktop.** The island is part of GNOME's top bar, so it can't appear on other desktops (Gleam OS uses Cutefish). The Custom Island app does show up in the app menu there and says what is missing. To see the island, install GNOME (`sudo apt install gnome-shell gnome-session`), run `./install.sh` again, then choose GNOME at the login screen. On Debian based systems such as Gleam OS, `apt` also brings GNOME's own login screen (`gdm3`); if it asks which one to use, keep the one you have.
 
 **Nothing shows up after installing.** GNOME hasn't loaded it yet: log out and back in. Then check:
 
@@ -121,10 +121,13 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 | `motion.js` | The spring, and how sizes and times are written |
 | `mpris.js` | Watches media players on the session bus |
 | `keys.js` | Maps the settings keys used by the extension and the settings window |
-| `prefs.js` | Settings window |
+| `settingsui.js` | The settings pages |
+| `prefs.js` | Shows them in GNOME's Extensions app |
+| `app.js`, `app/` | The Custom Island app in the menu, and its window for desktops without GNOME |
 | `schemas/` | Settings schema |
 | `stylesheet.css` | Styles |
-| `install.sh` | Copies the extension into place, compiles the schema and enables it |
+| `install.sh` | Copies the extension into place, compiles the schema, enables it and adds the app to the menu |
+| `uninstall.sh` | Removes all of that |
 
 ## Tests
 
@@ -135,7 +138,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 ```sh
 gnome-extensions pack --force \
   --extra-source=island.js --extra-source=keys.js --extra-source=motion.js \
-  --extra-source=mpris.js --extra-source=privacy.js
+  --extra-source=mpris.js --extra-source=privacy.js --extra-source=settingsui.js
 ```
 
 This creates `custom-island@hemanth.shell-extension.zip`. Install it with `gnome-extensions install --force <zip>`, or upload it to extensions.gnome.org.

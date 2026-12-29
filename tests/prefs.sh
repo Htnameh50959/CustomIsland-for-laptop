@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Photographs prefs.js, inside xvfb-run and dbus-run-session (see .github/workflows/linux.yml): prefs.sh <folder for the pictures>
+# Photographs the settings pages, inside xvfb-run and dbus-run-session (see .github/workflows/linux.yml): prefs.sh <folder for the pictures>
 cd "$(dirname "$0")/.." || exit 1; out=$1; mkdir -p "$out"
 python3 tests/prefs.py . /tmp/prefs; cp -r schemas /tmp/prefs-schemas; glib-compile-schemas /tmp/prefs-schemas
 export GSK_RENDERER=cairo GSETTINGS_SCHEMA_DIR=/tmp/prefs-schemas GSETTINGS_BACKEND=memory

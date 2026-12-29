@@ -1,4 +1,4 @@
-// Settings shared by the extension (extension.js) and the settings window (prefs.js).
+// Settings shared by the extension (extension.js) and the settings pages (settingsui.js).
 // Each GSettings key maps onto a CONFIG field in island.js.
 //   rebuild: the island reads it only while being built, so a change rebuilds the island.
 //   scale:   prefs shows the value divided by this (ms → seconds).
