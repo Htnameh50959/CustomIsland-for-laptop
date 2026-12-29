@@ -13,6 +13,7 @@
 //
 // Activities (osd/notif/charge) temporarily take over, then it falls back.
 
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
@@ -26,6 +27,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as CtrlAltTab from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
 
 import {MprisWatcher} from './mpris.js';
 import {PrivacyMonitor} from './privacy.js';
@@ -74,6 +76,26 @@ export const CONFIG = {
 
 const Urgency = {LOW: 0, CRITICAL: 3};
 
+// A question that needs an answer: urgent, with buttons ("Accept" / "Decline").
+// It stays on the island until it's answered, closed or withdrawn by its sender.
+const isPrompt = n => n?.urgency === Urgency.CRITICAL && (n.actions?.length ?? 0) > 0;
+// Prompts closed with ✕: not brought back when the island is built again.
+const closedPrompts = new WeakSet();
+
+// GNOME 48 moved these to the compositor.
+function disableUnredirect() {
+    if (global.compositor?.disable_unredirect)
+        global.compositor.disable_unredirect();
+    else
+        Meta.disable_unredirect_for_display(global.display);
+}
+function enableUnredirect() {
+    if (global.compositor?.enable_unredirect)
+        global.compositor.enable_unredirect();
+    else
+        Meta.enable_unredirect_for_display(global.display);
+}
+
 // Damped spring, 0 → 1 with a small (~6%) iOS-like overshoot.
 function spring(t) {
     if (t >= 1)
@@ -85,7 +107,9 @@ function fmtTime(us) {
     if (!us || us < 0)
         return '0:00';
     const s = Math.floor(us / 1e6);
-    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    const two = n => String(n).padStart(2, '0');
+    const [h, m] = [Math.floor(s / 3600), Math.floor(s / 60) % 60];
+    return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
 }
 
 function themed(name) {
@@ -126,7 +150,9 @@ function accentFromImage(path) {
 
 // ------------------------------------------------------------ equalizer --
 class Bars {
-    constructor(count, maxH) {
+    constructor(count, maxH, scale) {
+        maxH *= scale;
+        this._rest = 3 * scale;
         this._maxH = maxH;
         this.actor = new St.BoxLayout({
             style_class: 'ci-bars',
@@ -138,7 +164,7 @@ class Bars {
             const bar = new St.Widget({
                 style_class: 'ci-bar',
                 y_align: Clutter.ActorAlign.CENTER,
-                height: 3,
+                height: this._rest,
             });
             this._bars.push(bar);
             this.actor.add_child(bar);
@@ -152,14 +178,16 @@ class Bars {
 
     tick(playing) {
         for (const b of this._bars) {
-            const h = playing ? 3 + Math.random() * (this._maxH - 3) : 3;
+            const h = playing ? this._rest + Math.random() * (this._maxH - this._rest) : this._rest;
             b.ease({height: Math.round(h), duration: 300, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE});
         }
     }
 }
 
 // ------------------------------------------------------------- the pill --
-export const Island = GObject.registerClass(
+export const Island = GObject.registerClass({
+    Signals: {'rebuild': {}}, // the sizes it was built with don't fit any more
+},
 class Island extends St.Widget {
     _init(cacheDir) {
         super._init({
@@ -176,9 +204,11 @@ class Island extends St.Widget {
         this._below = CONFIG.POSITION !== 'beside-clock' && CONFIG.POSITION !== 'replace-clock';
         this._beside = CONFIG.POSITION === 'beside-clock';
         this._replace = CONFIG.POSITION === 'replace-clock';
-        this._H = this._below
+        // On a 200 % screen St doubles the style sheet's sizes and icons, not the ones set here.
+        this._scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this._H = this._below // in the style sheet's pixels, like every size in the views
             ? Math.max(16, CONFIG.PILL_HEIGHT || 0)
-            : Math.max(24, (Main.panel.height || 32) - 2 * CONFIG.TOP_GAP);
+            : Math.max(24, (Main.panel.height || 32) / this._scale - 2 * CONFIG.TOP_GAP);
         this._ids = new Set();
         this._current = null;
         this._target = null;
@@ -186,6 +216,9 @@ class Island extends St.Widget {
         this._expanded = false;
         this._activity = null;
         this._notifQueue = [];
+        this._watched = new Set(); // notifications followed for changes
+        this._changed = new Map(); // of those, changed since the last look → has new text
+        this._later = null; // what a prompt kept from showing
         this._burst = 0; // notifications in the current run, shown as "· 3 NEW"
         this._artUrl = null;
         this._cancellable = new Gio.Cancellable();
@@ -236,6 +269,7 @@ class Island extends St.Widget {
         }, this);
 
         this._setupInput();
+        this._setupKeyboard();
         this._setupOsd();
         this._setupNotifications();
         this._setupBattery();
@@ -248,6 +282,8 @@ class Island extends St.Widget {
             hideVideos: CONFIG.HIDE_VIDEOS,
         });
 
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor',
+            () => this.emit('rebuild'), this);
         Main.layoutManager.connectObject('monitors-changed', () => {
             if (this.width)
                 this._applySize(this.width, this.height);
@@ -259,9 +295,21 @@ class Island extends St.Widget {
     // call once the island is on stage (needs theme nodes to measure)
     start() {
         this._render();
+        // Questions asked while there was no island (locked screen, a setting that
+        // rebuilds it) are still waiting for an answer.
+        for (const source of Main.messageTray.getSources()) {
+            for (const n of [...source.notifications]) {
+                if (isPrompt(n) && !closedPrompts.has(n))
+                    this._onNotification(n);
+            }
+        }
     }
 
     // ---------------------------------------------------------- helpers --
+    _px(n) {
+        return Math.round(n * this._scale);
+    }
+
     _after(ms, fn) {
         const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
             this._ids.delete(id);
@@ -302,8 +350,8 @@ class Island extends St.Widget {
     _art(size, big) {
         const bin = new St.Bin({
             style_class: big ? 'ci-art ci-art-big' : 'ci-art',
-            width: size,
-            height: size,
+            width: this._px(size),
+            height: this._px(size),
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Icon({
                 icon_name: 'audio-x-generic-symbolic',
@@ -315,14 +363,14 @@ class Island extends St.Widget {
 
     // ------------------------------------------------------------ views --
     _buildIdle() {
-        const v = new St.BoxLayout({style_class: 'ci-view', height: this._H, style: 'padding: 0 18px;'});
+        const v = new St.BoxLayout({style_class: 'ci-view', height: this._px(this._H), style: 'padding: 0 18px;'});
         this._idleClock = this._label('ci-clock');
         v.add_child(this._idleClock);
         if (!this._replace) {
             // the panel already shows the time: idle is an empty pill, like iPhone
             this._idleClock.hide();
             // 0 = round dot (pill height); higher values grow the idle island
-            v.width = CONFIG.IDLE_WIDTH > 0 ? CONFIG.IDLE_WIDTH : this._H;
+            v.width = this._px(CONFIG.IDLE_WIDTH > 0 ? CONFIG.IDLE_WIDTH : this._H);
             if (CONFIG.IDLE_WIDTH <= 0)
                 v.style = 'padding: 0;';
         }
@@ -331,10 +379,10 @@ class Island extends St.Widget {
 
     _buildCompact() {
         const H = this._H;
-        const v = new St.BoxLayout({style_class: 'ci-view', height: H, style: 'padding: 0 10px 0 4px; spacing: 14px;'});
+        const v = new St.BoxLayout({style_class: 'ci-view', height: this._px(H), style: 'padding: 0 10px 0 4px; spacing: 14px;'});
         this._artSmall = this._art(H - 8, false);
         this._compactClock = this._label('ci-clock', {x_expand: true, x_align: Clutter.ActorAlign.CENTER});
-        this._barsSmall = new Bars(4, Math.round(H * 0.55));
+        this._barsSmall = new Bars(4, Math.round(H * 0.55), this._scale);
         v.add_child(this._artSmall);
         v.add_child(this._compactClock);
         v.add_child(this._barsSmall.actor);
@@ -361,21 +409,18 @@ class Island extends St.Widget {
         text.add_child(this._playerName);
         text.add_child(this._title);
         text.add_child(this._artist);
-        this._barsBig = new Bars(5, 24);
+        this._barsBig = new Bars(5, 24, this._scale);
         top.add_child(this._artBig);
         top.add_child(text);
         top.add_child(this._barsBig.actor);
 
         // progress
         const prog = new St.BoxLayout({style: 'spacing: 10px;'});
-        // fixed widths: resizing the fill from an allocation handler would
-        // force a second layout pass every frame
-        const TIME_W = 44;
-        // _fitExpanded() replaces this with the current content width.
-        this._trackW = Math.max(80, CONFIG.EXPANDED_WIDTH - 40 - 2 * TIME_W - 2 * 10);
-        this._elapsed = this._label('ci-time', {width: TIME_W});
-        this._remaining = this._label('ci-time', {width: TIME_W});
-        this._remaining.clutter_text.line_alignment = Pango.Alignment.RIGHT;
+        // fixed widths, set by _fitExpanded(): resizing the fill from an allocation
+        // handler would force a second layout pass every frame
+        this._trackW = this._px(80);
+        this._elapsed = this._label('ci-time');
+        this._remaining = this._label('ci-time ci-time-left'); // text-align: right
         this._track = new St.Widget({style_class: 'ci-track', width: this._trackW, y_align: Clutter.ActorAlign.CENTER});
         this._fill = new St.Widget({style_class: 'ci-fill', width: 0});
         this._track.add_child(this._fill);
@@ -386,9 +431,9 @@ class Island extends St.Widget {
         // controls
         const ctl = new St.BoxLayout({style_class: 'ci-controls', x_align: Clutter.ActorAlign.CENTER});
         this._controls = ctl;
-        const mk = (icon, size, cb) => {
+        const mk = (icon, size, name, cb) => {
             const b = new St.Button({
-                style_class: 'ci-btn', can_focus: true,
+                style_class: 'ci-btn', can_focus: true, accessible_name: name,
                 child: new St.Icon({icon_name: icon, icon_size: size}),
             });
             b.connect('clicked', () => {
@@ -398,9 +443,9 @@ class Island extends St.Widget {
             ctl.add_child(b);
             return b;
         };
-        this._prevBtn = mk('media-skip-backward-symbolic', 20, () => this._player?.previous());
-        this._playBtn = mk('media-playback-start-symbolic', 28, () => this._player?.playPause());
-        this._nextBtn = mk('media-skip-forward-symbolic', 20, () => this._player?.next());
+        this._prevBtn = mk('media-skip-backward-symbolic', 20, 'Previous', () => this._player?.previous());
+        this._playBtn = mk('media-playback-start-symbolic', 28, 'Play', () => this._player?.playPause());
+        this._nextBtn = mk('media-skip-forward-symbolic', 20, 'Next', () => this._player?.next());
 
         v.add_child(top);
         v.add_child(prog);
@@ -409,11 +454,12 @@ class Island extends St.Widget {
     }
 
     _buildOsd() {
-        const v = new St.BoxLayout({style_class: 'ci-view', height: this._H + 8, style: 'padding: 0 16px; spacing: 12px;'});
+        const v = new St.BoxLayout({style_class: 'ci-view', height: this._px(this._H + 8), style: 'padding: 0 16px; spacing: 12px;'});
         this._osdIcon = new St.Icon({icon_size: 16, y_align: Clutter.ActorAlign.CENTER});
         this._osdLabel = this._label('ci-osd-label');
+        this._osdLabel.set_style('max-width: 320px;');
         this._osdTrack = new St.Widget({
-            style_class: 'ci-track', width: CONFIG.OSD_TRACK_WIDTH,
+            style_class: 'ci-track', width: this._px(CONFIG.OSD_TRACK_WIDTH),
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._osdFill = new St.Widget({style_class: 'ci-fill', width: 0});
@@ -441,7 +487,7 @@ class Island extends St.Widget {
         this._notifIcon = new St.Icon({icon_size: 40});
         this._notifBadge = new St.Icon({style_class: 'ci-notif-badge', icon_size: 16, visible: false});
         const iconBox = new St.Widget({
-            width: 46, height: 46, y_align: Clutter.ActorAlign.START,
+            width: this._px(46), height: this._px(46), y_align: Clutter.ActorAlign.START,
             layout_manager: new Clutter.BinLayout(),
         });
         iconBox.add_child(this._notifIcon);
@@ -472,6 +518,7 @@ class Island extends St.Widget {
         text.add_child(this._notifLink);
         text.add_child(new St.Widget({y_expand: true}));
         // the notification's own buttons ("Reply", "Mark as read", "Snooze"…)
+        v.accessible_role = Atk.Role.NOTIFICATION; // read out when it appears
         this._notifActions = new St.BoxLayout({style_class: 'ci-notif-actions', vertical: true, visible: false});
         top.add_child(iconBox);
         top.add_child(text);
@@ -520,12 +567,16 @@ class Island extends St.Widget {
             accessible_name: 'Close',
             child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 12}),
         });
-        b.connect('clicked', () => this._endActivity());
+        b.connect('clicked', () => {
+            if (this._promptShowing())
+                closedPrompts.add(this._notification);
+            this._endActivity();
+        });
         return b;
     }
 
     _buildCharge() {
-        const v = new St.BoxLayout({style_class: 'ci-view', height: this._H + 8, style: 'padding: 0 18px; spacing: 10px;'});
+        const v = new St.BoxLayout({style_class: 'ci-view', height: this._px(this._H + 8), style: 'padding: 0 18px; spacing: 10px;'});
         this._chargeIcon = new St.Icon({
             style_class: 'ci-charge-icon', icon_size: 18,
             icon_name: 'battery-full-charging-symbolic', y_align: Clutter.ActorAlign.CENTER,
@@ -542,7 +593,7 @@ class Island extends St.Widget {
         // Compact like now-playing: only the active indicators take up room.
         const H = this._H;
         const v = new St.BoxLayout({
-            style_class: 'ci-view', height: H,
+            style_class: 'ci-view', height: this._px(H),
             style: 'padding: 0 12px; spacing: 8px;',
         });
         const icon = (name, styleClass) => new St.Icon({
@@ -562,7 +613,7 @@ class Island extends St.Widget {
 
     _buildHotspot() {
         // Unused: hotspot shares the compact privacy pill. Stub keeps the view map intact.
-        return new St.BoxLayout({style_class: 'ci-view', height: this._H, width: 2});
+        return new St.BoxLayout({style_class: 'ci-view', height: this._px(this._H), width: 2});
     }
 
     // ------------------------------------------------------------ state --
@@ -595,12 +646,13 @@ class Island extends St.Widget {
 
     _maxWidth(configured) {
         const monitor = Main.layoutManager.primaryMonitor;
-        return Math.max(2, Math.min(configured, (monitor?.width ?? configured) - 24));
+        const width = this._px(configured);
+        return Math.max(2, Math.min(width, (monitor?.width ?? width) - this._px(24)));
     }
 
     _setContentWidth(kind, width, min, max) {
         const upper = this._maxWidth(max);
-        this._views[kind].width = Math.round(Math.min(upper, Math.max(Math.min(min, upper), width)));
+        this._views[kind].width = Math.round(Math.min(upper, Math.max(Math.min(this._px(min), upper), width)));
     }
 
     _fitExpanded() {
@@ -609,13 +661,18 @@ class Island extends St.Widget {
             this._naturalWidth(this._title),
             this._naturalWidth(this._artist)
         );
-        const header = 40 + this._naturalWidth(this._artBig) + 14 + text + 14 +
+        // 44 fits "-59:59"; an hour or more needs more, or it ended in "…"
+        const long = (this._player?.length ?? 0) >= 3600e6;
+        const time = this._px(long ? 60 : 44);
+        this._elapsed.width = this._remaining.width = time;
+        const sides = this._px(40);
+        const header = sides + this._naturalWidth(this._artBig) + this._px(28) + text +
             this._naturalWidth(this._barsBig.actor);
-        const progress = 40 + 2 * 44 + 2 * 10 + 80;
-        const controls = 40 + this._naturalWidth(this._controls);
+        const progress = sides + 2 * time + this._px(2 * 10 + 80);
+        const controls = sides + this._naturalWidth(this._controls);
         const width = Math.max(header, progress, controls);
         this._setContentWidth('expanded', width, 240, CONFIG.EXPANDED_WIDTH);
-        this._trackW = Math.max(80, this._views.expanded.width - 40 - 2 * 44 - 2 * 10);
+        this._trackW = Math.max(this._px(80), this._views.expanded.width - sides - 2 * time - this._px(2 * 10));
         this._track.width = this._trackW;
         this._fill.width = Math.min(this._fill.width, this._trackW);
     }
@@ -627,19 +684,19 @@ class Island extends St.Widget {
             this._naturalWidth(this._notifBody),
             this._naturalWidth(this._notifLink)
         );
-        const beside = this._naturalWidth(this._notifClose) + 46 + 2 * 14;
+        const beside = this._naturalWidth(this._notifClose) + this._px(46 + 2 * 14);
         const actions = this._notifActions.visible ? this._naturalWidth(this._notifActions) : 0;
         this._setContentWidth('notif', this._notifPadding() + Math.max(beside + text, actions), 220, CONFIG.NOTIF_WIDTH);
     }
 
     _notifPadding() {
-        return 2 * (18 + Math.max(0, CONFIG.NOTIF_GAP | 0));
+        return this._px(2 * (18 + Math.max(0, CONFIG.NOTIF_GAP | 0)));
     }
 
     // As many buttons to a line as fit with their whole label; the rest go below.
     _placeActions(buttons) {
         const room = this._maxWidth(CONFIG.NOTIF_WIDTH) - this._notifPadding();
-        const gap = 8;
+        const gap = this._px(8);
         let row = null, used = 0;
         for (const b of buttons) {
             // measured on the island, where the stylesheet applies
@@ -648,7 +705,7 @@ class Island extends St.Widget {
             b.x_expand = true; // a line of buttons fills the card
             this._notifActions.remove_child(b);
             if (!row || used + gap + width > room) {
-                row = new St.BoxLayout({style: `spacing: ${gap}px;`});
+                row = new St.BoxLayout({style: 'spacing: 8px;'});
                 this._notifActions.add_child(row);
                 used = width;
             } else {
@@ -662,8 +719,10 @@ class Island extends St.Widget {
     _fitLink() {
         const text = Math.max(this._naturalWidth(this._linkKind), this._naturalWidth(this._linkText));
         const chrome = this._naturalWidth(this._linkIcon) + this._naturalWidth(this._linkActions) +
-            this._naturalWidth(this._linkClose) + 32 + 3 * 12;
-        this._setContentWidth('link', chrome + text, 240, CONFIG.NOTIF_WIDTH);
+            this._naturalWidth(this._linkClose) + this._px(32 + 3 * 12);
+        // the buttons keep their whole names, and some of what was copied stays readable
+        this._setContentWidth('link', chrome + text, 240,
+            Math.max(CONFIG.NOTIF_WIDTH, (chrome + Math.min(text, this._px(110))) / this._scale));
     }
 
     _render() {
@@ -717,6 +776,8 @@ class Island extends St.Widget {
         const old = this._current ? this._views[this._current] : null;
         const neu = this._views[kind];
         this._current = kind;
+        if (this._grab && this._grabView !== kind)
+            this._releaseKeys();
 
         if (old) {
             old.remove_all_transitions();
@@ -773,7 +834,7 @@ class Island extends St.Widget {
         w = Math.max(2, Math.round(w));
         h = Math.max(2, Math.round(h));
         this.set_size(w, h);
-        this.set_style(`border-radius: ${Math.round(Math.min(h / 2, CONFIG.MAX_RADIUS))}px;`);
+        this.set_style(`border-radius: ${Math.round(Math.min(h / this._scale / 2, CONFIG.MAX_RADIUS))}px;`);
         const mon = Main.layoutManager.primaryMonitor;
         if (mon)
             this.set_position(this._left(mon, w), this._top(mon));
@@ -808,14 +869,14 @@ class Island extends St.Widget {
             return centred;
         // grow outward from the clock's edge
         const x = CONFIG.CLOCK_SIDE === 'left'
-            ? cx - CONFIG.BESIDE_GAP - w
-            : cx + cw + CONFIG.BESIDE_GAP;
+            ? cx - this._px(CONFIG.BESIDE_GAP) - w
+            : cx + cw + this._px(CONFIG.BESIDE_GAP);
         return Math.round(Math.max(mon.x, Math.min(x, mon.x + mon.width - w)));
     }
 
     _top(mon) {
-        const panel = this._below ? (Main.panel.height || 0) : 0;
-        return mon.y + panel + CONFIG.TOP_GAP;
+        const panel = this._below && !this._overFullscreen ? (Main.panel.height || 0) : 0;
+        return mon.y + panel + this._px(CONFIG.TOP_GAP);
     }
 
     // views keep their natural size and stay centred; the pill clips them,
@@ -840,6 +901,11 @@ class Island extends St.Widget {
     }
 
     _showActivity(kind, ms, sticky = false) {
+        // A question on screen keeps the island; the latest other thing shows after it.
+        if (kind !== 'notif' && this._promptShowing()) {
+            this._later = {kind, ms, at: GLib.get_monotonic_time() / 1000};
+            return;
+        }
         if (kind !== 'notif' && this._activity?.kind === 'notif' && this._notification && !this._notifGone)
             this._queueNotification(this._notification); // show it again afterwards
         this._activityTimer = this._cancel(this._activityTimer);
@@ -860,6 +926,7 @@ class Island extends St.Widget {
             this._activityTimer = 0;
             this._activity = null;
             this._notification = null;
+            this._updateOverFullscreen();
             try {
                 this._render();
             } catch (e) {
@@ -876,13 +943,37 @@ class Island extends St.Widget {
         // A live activity stays at least LIVE_MS but never less than it asked for:
         // a call's Accept / Decline prompt (60 s) used to close after 4.5 s.
         // Withdrawing the notification still ends it early (see _presentNotification).
-        this._activityTimer = this._after(sticky ? Math.max(ms, CONFIG.LIVE_MS) : ms, expire);
+        // ms = 0: no time limit (a prompt).
+        if (ms > 0)
+            this._activityTimer = this._after(sticky ? Math.max(ms, CONFIG.LIVE_MS) : ms, expire);
+        this._updateOverFullscreen();
         this._render();
+    }
+
+    _promptShowing() {
+        return this._activity?.kind === 'notif' && !!this._notification && this._notifPrompt && !this._notifGone;
+    }
+
+    // The island hides behind fullscreen apps, except while a prompt needs an answer.
+    _updateOverFullscreen() {
+        const over = this._promptShowing() && this._isFullscreen();
+        if (over === !!this._overFullscreen)
+            return;
+        this._overFullscreen = over;
+        Main.layoutManager.untrackChrome(this);
+        Main.layoutManager.trackChrome(this, {affectsInputRegion: true, trackFullscreen: !over});
+        if (over) {
+            disableUnredirect(); // or the app is drawn straight to the screen, over the island
+            this.show();
+        } else {
+            enableUnredirect();
+        }
+        this.relayout();
     }
 
     // Close what's showing sooner (another notification is waiting).
     _shortenActivity(ms) {
-        if (!this._activity || !this._activityExpire)
+        if (!this._activity || !this._activityExpire || this._promptShowing())
             return;
         this._activityTimer = this._cancel(this._activityTimer);
         this._activityTimer = this._after(Math.max(0, ms), this._activityExpire);
@@ -893,6 +984,7 @@ class Island extends St.Widget {
         this._activityTimer = this._cancel(this._activityTimer);
         this._activity = null;
         this._notification = null;
+        this._updateOverFullscreen();
         this._render();
         this._nextTimer = this._cancel(this._nextTimer);
         if (pause > 0) {
@@ -993,6 +1085,8 @@ class Island extends St.Widget {
 
         this.connect('scroll-event', (_a, event) => {
             // Scrolling over a notification moves on to the next waiting one.
+            if (this._promptShowing())
+                return Clutter.EVENT_STOP; // needs an answer
             if (this._activity?.kind === 'notif' && this._notifQueue.length) {
                 const now = GLib.get_monotonic_time() / 1000;
                 if (now - (this._lastNotifScroll ?? 0) > 400) {
@@ -1010,6 +1104,50 @@ class Island extends St.Widget {
                 this._player.next();
             return Clutter.EVENT_STOP;
         });
+    }
+
+    // --------------------------------------------------------- keyboard --
+    // GNOME's shortcut for the notification on screen (Super+N) and Ctrl+Alt+Tab lead
+    // to the island's buttons; Tab and Enter work there, Escape goes back.
+    _setupKeyboard() {
+        Main.ctrlAltTabManager.addGroup(this, 'Island', 'preferences-system-notifications-symbolic',
+            {sortGroup: CtrlAltTab.SortGroup.TOP, focusCallback: () => this._focusByKey()});
+        this._setKey(() => this._focusByKey());
+        this.connect('key-press-event', (_a, event) => {
+            if (!this._grab || event.get_key_symbol() !== Clutter.KEY_Escape)
+                return Clutter.EVENT_PROPAGATE;
+            this._releaseKeys();
+            return Clutter.EVENT_STOP;
+        });
+    }
+
+    _setKey(run) {
+        Main.wm.setCustomKeybindingHandler('focus-active-notification',
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, run);
+    }
+
+    _focusByKey() {
+        if (!this._shown || !this.visible || this._grab)
+            return;
+        if (this._current === 'notif' && !this._notifExpanded)
+            this._expandNotification();
+        else if (this._current === 'compact')
+            this._setExpanded(true);
+        const view = this._views[this._current];
+        this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
+        this._grabView = this._current;
+        if (!view.navigate_focus(null, St.DirectionType.TAB_FORWARD, false))
+            this._releaseKeys(); // nothing to press here
+    }
+
+    _releaseKeys() {
+        if (!this._grab)
+            return;
+        const grab = this._grab;
+        this._grab = null;
+        Main.popModal(grab);
+        if (this._grabView === 'expanded' && !this.hover)
+            this._setExpanded(false);
     }
 
     // ------------------------------------------------------------ clock --
@@ -1035,6 +1173,8 @@ class Island extends St.Widget {
         this._artist.text = p.artist;
         this._playBtn.child.icon_name = p.status === 'Playing'
             ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+        this._playBtn.accessible_name = p.status === 'Playing' ? 'Pause' : 'Play';
+        this._views.compact.accessible_name = [p.title, p.artist].filter(Boolean).join(', ');
         this._prevBtn.reactive = p.canGoPrevious;
         this._prevBtn.opacity = p.canGoPrevious ? 255 : 90;
         this._nextBtn.reactive = p.canGoNext;
@@ -1097,15 +1237,18 @@ class Island extends St.Widget {
             try {
                 const bytes = s.send_and_read_finish(res);
                 if (msg.get_status() !== Soup.Status.OK)
-                    return;
+                    throw new Error(`HTTP ${msg.get_status()}`);
                 GLib.mkdir_with_parents(this._cacheDir, 0o755);
                 file.replace_contents(bytes.toArray(), null, false,
                     Gio.FileCreateFlags.REPLACE_DESTINATION, null);
                 if (this._artUrl === url)
                     this._applyArt(file.get_uri());
             } catch (e) {
-                if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    console.warn(`[custom-island] art: ${e.message}`);
+                if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+                console.warn(`[custom-island] art: ${e.message}`);
+                if (this._artUrl === url)
+                    this._applyArt(null); // not the last song's cover
             }
         });
     }
@@ -1139,8 +1282,8 @@ class Island extends St.Widget {
             const island = this;
             mgr[name] = function (...args) {
                 const [icon, label, level, maxLevel] = args.slice(argOffset);
-                // the island is hidden in fullscreen, so let GNOME handle it
-                if (Main.layoutManager.primaryMonitor?.inFullscreen)
+                // the island is hidden in fullscreen, or busy with a question: GNOME shows it
+                if (Main.layoutManager.primaryMonitor?.inFullscreen || island._promptShowing())
                     return orig.apply(this, args);
                 island.showOsd(icon, label, level, maxLevel);
                 return undefined;
@@ -1156,14 +1299,15 @@ class Island extends St.Widget {
     // A short status, like the phone's: icon · name ············ value
     // (earbuds connected / battery, Do Not Disturb, how you unlocked)
     _buildStatus() {
-        const v = new St.BoxLayout({style_class: 'ci-view', height: this._H + 8, style: 'padding: 0 16px 0 12px; spacing: 10px;'});
+        const v = new St.BoxLayout({style_class: 'ci-view', height: this._px(this._H + 8), style: 'padding: 0 16px 0 12px; spacing: 10px;'});
         this._statusIcon = new St.Icon({icon_size: 16, y_align: Clutter.ActorAlign.CENTER});
         this._statusTitle = this._label('ci-osd-label');
+        this._statusTitle.set_style('max-width: 260px;');
         this._statusValue = this._label('ci-status-value', {x_expand: true, x_align: Clutter.ActorAlign.END});
         this._statusValue.clutter_text.line_alignment = Pango.Alignment.RIGHT;
         v.add_child(this._statusIcon);
         v.add_child(this._statusTitle);
-        v.add_child(new St.Widget({width: 28})); // breathing room between name and value
+        v.add_child(new St.Widget({width: this._px(28)})); // breathing room between name and value
         v.add_child(this._statusValue);
         return v;
     }
@@ -1176,7 +1320,7 @@ class Island extends St.Widget {
         this._statusValue.set_style(`color: ${valueColor};`);
         this._statusTitleShown = title;
         // a notification on screen keeps its turn
-        if (this._activity && this._activity.kind === 'notif')
+        if (this._activity?.kind === 'notif' && !this._promptShowing())
             return;
         this._showActivity('status', ms);
     }
@@ -1211,7 +1355,7 @@ class Island extends St.Widget {
 
     _onBluetooth(path, connected) {
         Gio.DBus.system.call('org.bluez', path, 'org.freedesktop.DBus.Properties', 'GetAll',
-            new GLib.Variant('(s)', ['org.bluez.Device1']), null, Gio.DBusCallFlags.NONE, 2000, null, (c, res) => {
+            new GLib.Variant('(s)', ['org.bluez.Device1']), null, Gio.DBusCallFlags.NONE, 2000, this._cancellable, (c, res) => {
                 let props;
                 try {
                     props = c.call_finish(res).deep_unpack()[0];
@@ -1247,7 +1391,7 @@ class Island extends St.Widget {
 
     _readBtBattery(path) {
         Gio.DBus.system.call('org.bluez', path, 'org.freedesktop.DBus.Properties', 'Get',
-            new GLib.Variant('(ss)', ['org.bluez.Battery1', 'Percentage']), null, Gio.DBusCallFlags.NONE, 2000, null,
+            new GLib.Variant('(ss)', ['org.bluez.Battery1', 'Percentage']), null, Gio.DBusCallFlags.NONE, 2000, this._cancellable,
             (c, res) => {
                 try {
                     this._onBtBattery(path, c.call_finish(res).deep_unpack()[0].deep_unpack());
@@ -1282,10 +1426,11 @@ class Island extends St.Widget {
     // Files moving between this computer and the phone (Notify Bridge):
     // ↑/↓  To phone · 3 files  [━━━━━━──]  62%  86 Mbit/s
     _buildTransfer() {
-        const v = new St.BoxLayout({style_class: 'ci-view', height: this._H + 8, style: 'padding: 0 16px; spacing: 10px;'});
+        const v = new St.BoxLayout({style_class: 'ci-view', height: this._px(this._H + 8), style: 'padding: 0 16px; spacing: 10px;'});
         this._xferIcon = new St.Icon({icon_size: 16, y_align: Clutter.ActorAlign.CENTER});
         this._xferLabel = this._label('ci-osd-label');
-        this._xferTrack = new St.Widget({style_class: 'ci-track', width: 110, y_align: Clutter.ActorAlign.CENTER});
+        this._xferLabel.set_style('max-width: 260px;');
+        this._xferTrack = new St.Widget({style_class: 'ci-track', width: this._px(110), y_align: Clutter.ActorAlign.CENTER});
         this._xferFill = new St.Widget({style_class: 'ci-fill', width: 0});
         this._xferTrack.add_child(this._xferFill);
         this._xferPercent = this._label('ci-percent', {x_align: Clutter.ActorAlign.END});
@@ -1314,7 +1459,7 @@ class Island extends St.Widget {
         this._xferSpeed.text = finished ? '' : (t.speed || '');
         this._xferSpeed.visible = !finished && !!t.speed;
         this._xferFill.set_style(finished && !t.failed ? 'background-color: #30d158;' : t.failed ? 'background-color: #ff453a;' : '');
-        const w = Math.round(110 * (finished && !t.failed ? 1 : frac));
+        const w = Math.round(this._px(110) * (finished && !t.failed ? 1 : frac));
         if (this._current === 'transfer')
             this._xferFill.ease({width: w, duration: 400, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
         else
@@ -1336,7 +1481,7 @@ class Island extends St.Widget {
             const max = maxLevel > 0 ? maxLevel : 1;
             const frac = Math.min(1, Math.max(0, level / max));
             this._osdPercent.text = `${Math.round(level * 100)}%`;
-            const w = Math.round(CONFIG.OSD_TRACK_WIDTH * frac);
+            const w = Math.round(this._px(CONFIG.OSD_TRACK_WIDTH) * frac);
             if (this._current === 'osd')
                 this._osdFill.ease({width: w, duration: 120, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
             else
@@ -1349,13 +1494,17 @@ class Island extends St.Widget {
     _setupNotifications() {
         const tray = Main.messageTray;
         const watch = source => {
-            source.connectObject('notification-request-banner',
-                (_s, n) => this._onNotification(n), this);
+            source.connectObject(
+                'notification-added', (_s, n) => this._keepPrompts(source, n),
+                'notification-request-banner', (_s, n) => this._onNotification(n), this);
         };
         tray.getSources().forEach(watch);
         tray.connectObject('source-added', (_t, s) => watch(s), this);
         // show what queued up while a fullscreen app was in front
-        global.display.connectObject('in-fullscreen-changed', () => this._nextNotification(), this);
+        global.display.connectObject('in-fullscreen-changed', () => {
+            this._updateOverFullscreen();
+            this._nextNotification();
+        }, this);
         if (CONFIG.SUPPRESS_GNOME_BANNERS) {
             this._bannersSuppressed = true;
             tray.bannerBlocked = true;
@@ -1370,9 +1519,26 @@ class Island extends St.Widget {
         }
     }
 
-    _onNotification(n) {
-        if (n.acknowledged)
+    // GNOME keeps three notifications per app and throws the oldest away, also when
+    // it's a question that wasn't answered. It goes by the order of this list.
+    _keepPrompts(source, added) {
+        const all = source.notifications;
+        if (!Array.isArray(all))
             return;
+        const asking = all.filter(n => n !== added && isPrompt(n));
+        if (asking.length && asking.length < 3)
+            all.push(...asking.map(n => all.splice(all.indexOf(n), 1)[0]));
+    }
+
+    _onNotification(n) {
+        const prompt = isPrompt(n);
+        if (n.acknowledged && !prompt)
+            return;
+        this._watchUpdates(n);
+        if (this._notification === n && this._activity?.kind === 'notif') {
+            this._refreshNotification(n);
+            return;
+        }
         if (n.urgency === Urgency.LOW && !CONFIG.NOTIF_SHOW_LOW_URGENCY)
             return;
         if (n.urgency !== Urgency.CRITICAL) {
@@ -1384,14 +1550,18 @@ class Island extends St.Widget {
         }
 
         // hidden by a fullscreen app: hold it until the island is visible again
-        if (this._isFullscreen() && n.urgency !== Urgency.CRITICAL) {
+        if (this._isFullscreen() && !prompt) {
             this._queueNotification(n);
             return;
         }
+        if (n.source === null)
+            return;
         const showing = this._activity?.kind === 'notif' && !!this._notification && this._notification !== n;
         // A question waiting for an answer (an incoming call's Accept / Decline)
-        // keeps the island; ordinary messages wait behind it ("· 1 MORE").
-        if (showing && this._notifPrompt && !this._notifGone && n.urgency !== Urgency.CRITICAL) {
+        // keeps the island; everything else waits behind it ("· 1 MORE"), so its
+        // buttons don't change under the pointer. Only a call goes before it.
+        const call = prompt && this._classifyLiveNotification(n) === 'CALL';
+        if (showing && this._promptShowing() && (!call || this._liveNotification === 'CALL')) {
             this._queueNotification(n);
             this._showMoreCount();
             return;
@@ -1426,9 +1596,11 @@ class Island extends St.Widget {
     _openNotification() {
         const n = this._notification;
         const app = this._notifSourceApp;
+        const alive = n && !this._notifGone;
+        this._endActivity(650);
         let opened = false;
         try {
-            if (n && !this._notifGone) {
+            if (alive) {
                 n.activate();
                 opened = true;
             }
@@ -1444,7 +1616,6 @@ class Island extends St.Widget {
                 console.warn(`[custom-island] open app: ${e.message}`);
             }
         }
-        this._endActivity(650);
     }
 
     _isFullscreen() {
@@ -1455,31 +1626,107 @@ class Island extends St.Widget {
         if (this._notifQueue.includes(n))
             return;
         this._notifQueue.push(n);
-        n.connectObject('destroy', () => {
-            this._notifQueue = this._notifQueue.filter(q => q !== n);
-        }, this);
-        while (this._notifQueue.length > CONFIG.NOTIF_QUEUE_MAX)
-            this._notifQueue.shift().disconnectObject?.(this);
+        while (this._notifQueue.length > CONFIG.NOTIF_QUEUE_MAX) {
+            const oldest = this._notifQueue.findIndex(q => !isPrompt(q));
+            if (oldest < 0)
+                break;
+            this._notifQueue.splice(oldest, 1);
+        }
+    }
+
+    // Follow a notification for as long as it exists: its app can change it (a call
+    // that was answered, a new message in the same chat) or take it away.
+    _watchUpdates(n) {
+        if (this._watched.has(n))
+            return;
+        this._watched.add(n);
+        n.connectObject(
+            'notify::title', () => this._queueRefresh(n),
+            'notify::body', () => this._queueRefresh(n),
+            'notify::gicon', () => this._queueRefresh(n, true),
+            'action-added', () => this._queueRefresh(n, true),
+            'action-removed', () => this._queueRefresh(n, true),
+            'destroy', () => this._onWithdrawn(n), this);
+    }
+
+    _onWithdrawn(n) {
+        this._watched.delete(n);
+        this._changed.delete(n);
+        const waited = this._notifQueue.includes(n);
+        this._notifQueue = this._notifQueue.filter(q => q !== n);
+        if (this._notification !== n) {
+            if (waited)
+                this._showMoreCount();
+            return;
+        }
+        // Keep showing it until it times out (a quick chat notification shouldn't vanish
+        // before you read it), but don't touch the dead object: a click opens the app instead.
+        const prompt = this._notifPrompt;
+        this._notifGone = true;
+        // a live activity is over, and a withdrawn question can't be answered
+        if (this._activity?.kind === 'notif' && (this._activity.sticky || prompt))
+            this._endActivity();
+    }
+
+    // An update sets one property after the other: look at it once they're all in.
+    _queueRefresh(n, quiet = false) {
+        this._changed.set(n, (this._changed.get(n) ?? false) || !quiet);
+        if (this._refreshId)
+            return;
+        this._refreshId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._refreshId = 0;
+            const changed = [...this._changed];
+            this._changed.clear();
+            for (const [m, text] of changed) {
+                if (this._notification === m && this._activity?.kind === 'notif')
+                    this._refreshNotification(m);
+                else if (text && !this._notifQueue.includes(m))
+                    this._onNotification(m); // new text in one that was already shown
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _refreshNotification(n) {
+        if (isPrompt(n) !== this._notifPrompt) {
+            this._presentNotification(n, true); // became a question, or was answered elsewhere
+            return;
+        }
+        this._fillNotification(n);
+        this._render();
     }
 
     // Waiting notifications show one after another. A long backlog (held back
     // while a fullscreen app was in front) shows just the newest with a count.
     _nextNotification() {
-        if (this._activity || this._isFullscreen())
+        if (this._activity)
             return;
-        this._notifQueue = this._notifQueue.filter(n => !n.acknowledged && n.source);
-        if (!this._notifQueue.length)
-            return;
+        this._notifQueue = this._notifQueue.filter(n => n.source && (!n.acknowledged || isPrompt(n)));
+        // questions first, each by itself, also in front of a fullscreen app
+        const asking = this._notifQueue.findIndex(isPrompt);
         let next;
-        if (this._notifQueue.length > 3) {
+        if (asking >= 0) {
+            this._burst = 1;
+            [next] = this._notifQueue.splice(asking, 1);
+        } else if (this._isFullscreen()) {
+            return;
+        } else if (this._later) {
+            const {kind, ms, at} = this._later;
+            this._later = null;
+            if (GLib.get_monotonic_time() / 1000 - at < 15000)
+                this._showActivity(kind, ms);
+            else
+                this._nextNotification();
+            return;
+        } else if (!this._notifQueue.length) {
+            return;
+        } else if (this._notifQueue.length > 3) {
             this._burst = this._notifQueue.length;
             next = this._notifQueue[this._notifQueue.length - 1];
-            this._notifQueue.forEach(n => n.disconnectObject?.(this));
             this._notifQueue = [];
         } else {
             this._burst = 1;
             next = this._notifQueue.shift();
-            next.disconnectObject?.(this);
         }
         this._presentNotification(next, false);
     }
@@ -1508,6 +1755,8 @@ class Island extends St.Widget {
         this._notifUrl = this._findUrl(n.body, n.title);
         this._notifLinkLabel.text = this._notifUrl ? this._prettyUrl(this._notifUrl) : '';
         this._notifLink.visible = !!this._notifUrl;
+        this._views.notif.accessible_name =
+            [n.source?.title, title, this._notifBody.text].filter(Boolean).join(', ');
         this._fillActions(n);
         this._fitNotification();
     }
@@ -1538,12 +1787,14 @@ class Island extends St.Widget {
                     can_focus: true, label: action.label,
                 });
                 b.connect('clicked', () => {
+                    // First let go of it: answering destroys it, which brings up the next
+                    // one, and closing after that closed the wrong question.
+                    this._endActivity(400);
                     try {
                         action.activate();
                     } catch (e) {
                         console.warn(`[custom-island] ${action.label}: ${e.message}`);
                     }
-                    this._endActivity(400);
                 });
                 return b;
             }));
@@ -1572,8 +1823,8 @@ class Island extends St.Widget {
         if (alive) {
             for (const action of own) {
                 button(action.label, opens(action), () => {
-                    action.activate();
                     this._endActivity(650);
+                    action.activate();
                 });
             }
         }
@@ -1625,20 +1876,24 @@ class Island extends St.Widget {
         const v = this._views.notif;
         // A question that needs an answer (urgent, with buttons, e.g. "Accept
         // files?") opens straight away with its buttons and waits for you.
-        this._notifPrompt = n.urgency === Urgency.CRITICAL && (n.actions?.length ?? 0) > 0;
+        this._notifPrompt = isPrompt(n);
         this._notifExpanded = this._notifPrompt; // others start folded
         this._notifGone = false;
         // Now, not in the deferred redraw below: _showActivity needs it to make a
         // call "sticky" (it ends when the call does, not after the 60 s prompt timeout).
         this._liveNotification = this._classifyLiveNotification(n);
+        // Before the fade below: with animations switched off it ends at once, and
+        // used to leave the old text and buttons in place.
+        this._notification = n;
+        this._watchUpdates(n);
         if (replacing && this._current === 'notif') {
             // old text fades out, new text fades in, and the island gives a little bounce
             v.remove_all_transitions();
             v.ease({
                 opacity: 0, scale_x: 0.96, scale_y: 0.96,
                 duration: 90, mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                onComplete: () => {
-                    if (this._notification !== n)
+                onStopped: () => {
+                    if (this._notification !== n || !this._soup)
                         return; // an even newer one took over
                     this._fillNotification(n);
                     this._render(); // the new text may need a different height
@@ -1652,25 +1907,8 @@ class Island extends St.Widget {
         } else {
             this._fillNotification(n);
         }
-        this._notification = n;
-        this._notifGone = false;
-        // A prompt stays open with its buttons. (Resetting it here hid them whenever
-        // the prompt replaced a notification already on screen: that redraw runs
-        // after this, e.g. a call arriving just after a caller-ID alert.)
-        this._notifExpanded = this._notifPrompt;
         this._notifSourceApp = n.source?.app ?? null;
         this._notifShownAt = GLib.get_monotonic_time() / 1000;
-        // The app may withdraw it while it's on screen. Keep showing it until it
-        // times out (a quick chat notification shouldn't vanish before you read
-        // it), but don't touch the dead object: a click opens the app instead.
-        n.connectObject('destroy', () => {
-            if (this._notification !== n)
-                return;
-            this._notifGone = true;
-            // a live activity is over, and a withdrawn question can't be answered
-            if (this._activity?.kind === 'notif' && (this._activity.sticky || this._notifPrompt))
-                this._endActivity();
-        }, this);
         // Calls, navigation and timers are live activities: they stay up until their
         // notification is withdrawn; ordinary notifications use a readable timeout.
         const chars = (n.title?.length ?? 0) + (n.body?.length ?? 0);
@@ -1678,7 +1916,7 @@ class Island extends St.Widget {
         if (this._notifQueue.length)
             ms = Math.min(ms, 3000); // others are waiting
         if (this._notifPrompt)
-            ms = 60000; // waits for an answer, even with others waiting
+            ms = 0; // waits for an answer; its sender takes it away when that's too late
         this._showActivity('notif', ms, !!this._liveNotification);
     }
 
@@ -1742,6 +1980,8 @@ class Island extends St.Widget {
             const secret = (selection.get_mimetypes(type) ?? [])
                 .includes('x-kde-passwordManagerHint');
             St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_c, text) => {
+                if (!this._soup)
+                    return; // the island is gone
                 // Clipboard sync: what you copy here goes to the phone (Notify Bridge),
                 // but never a password.
                 if (text && text !== this._fromPhone && !secret && !this._looksSecret(text.trim()))
@@ -1912,7 +2152,7 @@ class Island extends St.Widget {
 
     // ----------------------------------------------- privacy / hotspot --
     _setupPrivacy() {
-        this._privacy = new PrivacyMonitor(() => this._render());
+        this._privacy = new PrivacyMonitor(() => this._render(), () => CONFIG.PRIVACY_INDICATORS);
         this._privacy.start();
     }
 
@@ -1960,6 +2200,15 @@ class Island extends St.Widget {
             GLib.source_remove(this._posId);
         if (this._relayoutId)
             GLib.source_remove(this._relayoutId);
+        if (this._refreshId)
+            GLib.source_remove(this._refreshId);
+        this._releaseKeys();
+        const tray = Main.messageTray;
+        this._setKey(() => tray._expandActiveNotification?.());
+        if (this._overFullscreen)
+            enableUnredirect();
+        this._overFullscreen = false;
+        this._activity = null;
         this._timeline?.stop();
         this._timeline = null;
         if (this._btSub)
@@ -1970,16 +2219,18 @@ class Island extends St.Widget {
         this._privacy = null;
         this._mpris?.destroy();
         this._soup.abort();
+        this._soup = null;
 
         for (const name of this._osdPatched)
             delete this._osdMgr[name]; // falls back to the prototype method
 
         if (this._bannersSuppressed) {
             // drop banners queued while blocked so they don't all pop up now
-            const tray = Main.messageTray;
+            // (but when the extension is switched off, GNOME asks what's still unanswered)
             delete tray.bannerBlocked; // back to GNOME's own getter/setter
             if (Array.isArray(tray._notificationQueue))
-                tray._notificationQueue = [];
+                tray._notificationQueue = tray._notificationQueue.filter(
+                    n => this.leaving && isPrompt(n) && !closedPrompts.has(n));
             tray.bannerBlocked = false;
         }
 

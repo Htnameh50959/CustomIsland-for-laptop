@@ -4,37 +4,21 @@ on:
     branches: [windows-same-look]
     paths: ["windows/src/**", ".github/looks/**", ".github/workflows/looks.yml"]
 jobs:
-  linux:
-    if: contains(github.event.head_commit.message, '[linux]')
+  before:
+    if: contains(github.event.head_commit.message, '[before]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gjs gir1.2-gtk-4.0 gir1.2-adw-1 xvfb x11-xserver-utils imagemagick dbus-x11 adwaita-icon-theme fonts-cantarell libglib2.0-bin gnome-shell gsettings-desktop-schemas gir1.2-soup-3.0 gir1.2-gnomedesktop-3.0 yaru-theme-gnome-shell librsvg2-common dconf-gsettings-backend >/dev/null
-      - name: settings
-        run: |
-          python3 .github/looks/prefs.py . /tmp/prefs; glib-compile-schemas schemas
-          xvfb-run -a -s "-screen 0 1000x1600x24" dbus-run-session bash .github/looks/linux.sh "$PWD"
-      - name: island
-        if: always()
-        run: |
-          mkdir -p /tmp/linux ~/.local/share/gnome-shell/extensions
-          convert -size 300x300 gradient:'#7b2ff7-#f77f2f' /tmp/cover.png
-          bash install.sh || true; cp -r .github/looks/shots@test ~/.local/share/gnome-shell/extensions/
-          sudo mkdir -p /run/user/$(id -u); sudo chown $(id -u) /run/user/$(id -u); chmod 700 /run/user/$(id -u); export XDG_RUNTIME_DIR=/run/user/$(id -u)
-          cat > /tmp/shell.sh <<'S'
-          gsettings set org.gnome.shell enabled-extensions "['custom-island@hemanth','shots@test']"
-          gsettings set org.gnome.shell disable-user-extensions false
-          gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
-          gsettings set org.gnome.desktop.interface font-name 'Cantarell 11'
-          gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 & p=$!
-          for i in $(seq 90); do [ -f /tmp/linux/done ] && break; sleep 1; done; kill $p; cat /tmp/linux/done
-          S
-          LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session bash /tmp/shell.sh 2>&1 | tail -80 | tee /tmp/linux/shell.txt
+      - uses: actions/checkout@v4
+        with: {ref: main, path: old}
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gjs gir1.2-gtk-4.0 imagemagick dbus-x11 adwaita-icon-theme fonts-cantarell libglib2.0-bin gnome-shell gsettings-desktop-schemas gir1.2-soup-3.0 gir1.2-gnomedesktop-3.0 yaru-theme-gnome-shell librsvg2-common dconf-gsettings-backend libnotify-bin >/dev/null
+      - run: tests/shell.sh /tmp/shots $PWD/old || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: linux, path: /tmp/linux}
+        with: {name: before, path: /tmp/shots}
   windows:
+    if: contains(github.event.head_commit.message, '[win]')
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

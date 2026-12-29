@@ -22,8 +22,10 @@ const MIC_SKIPPED_APPS = ['org.gnome.VolumeControl', 'org.PulseAudio.pavucontrol
 const NM_AP_MODE = 3; // NM.80211Mode.AP
 
 export class PrivacyMonitor {
-    constructor(onChange) {
+    // wantCamera: () → whether the camera has to be looked at
+    constructor(onChange, wantCamera = () => true) {
         this._onChange = onChange;
+        this._wantCamera = wantCamera;
         this.micActive = false;
         this.cameraActive = false;
         this.hotspotOn = false;
@@ -120,8 +122,13 @@ export class PrivacyMonitor {
 
     // ----------------------------------------------------------- camera --
     _poll() {
+        this._refreshHotspotClients();
         if (this._busy)
             return;
+        if (!this._wantCamera()) {
+            this._setCamera(false); // switched off in the settings: no need to look
+            return;
+        }
         this._busy = true;
         this._run(['wpctl', 'status'], out => {
             this._busy = false;
@@ -130,7 +137,6 @@ export class PrivacyMonitor {
             this._busy = false;
             this._setCamera(false);
         });
-        this._refreshHotspotClients();
     }
 
     // Two positives in a row to turn on; the first negative turns it off.

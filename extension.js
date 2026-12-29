@@ -25,6 +25,10 @@ function watchFingerprint() {
 
 export default class CustomIslandExtension extends Extension {
     enable() {
+        if (unlock.sub) {
+            Gio.DBus.system.signal_unsubscribe(unlock.sub); // only needed while locked
+            unlock.sub = 0;
+        }
         this._settings = this.getSettings(SCHEMA);
         migrateSettings(this._settings);
         for (const key of Object.keys(KEYS))
@@ -58,15 +62,15 @@ export default class CustomIslandExtension extends Extension {
         Main.layoutManager.addChrome(this._island, {affectsInputRegion: true, trackFullscreen: true});
         // sit just above the top bar, but below popup menus
         Main.layoutManager.uiGroup.set_child_above_sibling(this._island, Main.layoutManager.panelBox);
+        this._island.connect('rebuild', () => this._scheduleRebuild());
         this._island.start();
         // back from the lock screen: show what unlocked it
         if (unlock.lockedAt && !Main.sessionMode.isLocked) {
             const fp = unlock.fingerprintAt > unlock.lockedAt && Date.now() - unlock.fingerprintAt < 20000;
             unlock.lockedAt = 0;
-            const island = this._island;
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => {
-                if (this._island === island)
-                    island.showUnlocked(fp ? 'fingerprint' : 'password');
+            this._unlockedId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => {
+                this._unlockedId = 0;
+                this._island?.showUnlocked(fp ? 'fingerprint' : 'password');
                 return GLib.SOURCE_REMOVE;
             });
         }
@@ -105,8 +109,14 @@ export default class CustomIslandExtension extends Extension {
             GLib.source_remove(this._rebuildId);
             this._rebuildId = 0;
         }
+        if (this._unlockedId) {
+            GLib.source_remove(this._unlockedId);
+            this._unlockedId = 0;
+        }
         this._settings?.disconnectObject(this);
         this._settings = null;
+        if (this._island && !Main.sessionMode.isLocked)
+            this._island.leaving = true;
         this._destroyIsland();
     }
 }
