@@ -2,12 +2,46 @@
 
 ## [⬇ Download for Windows: Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe)
 
-For Windows 10 and 11. Open it to install Island as an app. [More about the Windows version](windows/README.md). The rest of this page is about the GNOME version for Linux.
+For Windows 10 and 11. Open it to install Island as an app. [More about the Windows version](windows/README.md). From [What it does](#what-it-does) on, this page is about the GNOME version for Linux.
 
 A Dynamic-Island-style pill for the GNOME Shell top bar. Music, notifications, volume, charging and things you copy pop out of it, then it shrinks back out of the way.
 
 Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer).
 
+
+## Setup
+
+| | Linux | Windows | Phone |
+|---|---|---|---|
+| Needs | GNOME 46, 47 or 48 | Windows 10 (2004) or 11, 64-bit | a separate app: [Island for Android](https://github.com/Htnameh50959/IslandApp) |
+| Download | [.deb package](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/custom-island_1.1.0_all.deb) | [Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe) | |
+
+### Linux (Ubuntu 24.04, Mint 22, Debian 13 and newer)
+
+1. Download **[custom-island_1.1.0_all.deb](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/custom-island_1.1.0_all.deb)**.
+2. Open a terminal in the folder it's in and run:
+
+   ```sh
+   sudo apt install ./custom-island_1.1.0_all.deb
+   ```
+3. Log out and back in. GNOME loads new extensions only at login.
+4. Open **Custom Island** from the app menu to turn it on or off and change its settings.
+
+* **Update:** click **Update** in the Custom Island app, or install the newer .deb.
+* **Remove:** `sudo apt remove custom-island`
+* **Fedora and others with GNOME:** use [`install.sh`](#other-ways-to-install-on-linux) instead of the package.
+* **GleamOS, KDE, Cinnamon, Xfce:** the island can't appear there, because it is part of GNOME's top bar.
+
+### Windows
+
+1. Download **[Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe)** and open it. It needs no administrator rights.
+2. If Windows shows "Windows protected your PC", click **More info → Run anyway**. The program has no paid signature.
+3. For notifications, open its settings from the icon next to the clock, turn on **Settings → Notifications → Notification access**, then restart Island.
+
+* **Update:** open a newer Island-Setup.exe. Your settings stay.
+* **Remove:** Windows **Settings → Apps**.
+
+[What is different on Windows](windows/README.md)
 
 ## What it does
 
@@ -41,7 +75,7 @@ With GNOME's **Reduce animation** on, the island changes without moving.
 
 Size, roundness, animation speed, hover delays, how long each pop-out stays, Do Not Disturb behaviour and more are all in the settings window.
 
-## Install
+## Other ways to install on Linux
 
 **One file for Windows and Linux:** [Install-CustomIsland.cmd](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/Install-CustomIsland.cmd) finds the newest version for the computer it runs on, checks it and installs it. In Windows double-click it. In Linux (Ubuntu, Mint, Debian, GleamOS) run `bash Install-CustomIsland.cmd` in its folder.
 
