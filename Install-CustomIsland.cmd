@@ -75,5 +75,11 @@ if [ "${1:-}" = check ]; then echo "OK: $deb"; exit 0; fi
 echo "Installing $deb. It asks for your password."
 sudo apt-get install -y "$dir/$deb"
 echo
-echo "Custom Island is installed: open it from the app menu. After a first install, log out and back in once."
+desktop=${XDG_CURRENT_DESKTOP:-}
+if [ -z "$desktop" ] && [[ "$(gdbus call --session --timeout 3 -d org.freedesktop.DBus -o /org/freedesktop/DBus \
+    -m org.freedesktop.DBus.NameHasOwner org.cutefish.Services 2>/dev/null)" == *true* ]]; then desktop=Cutefish; fi
+case ":$desktop:" in
+*:Cutefish:*) echo "Custom Island is installed: open it from the app menu to start the island. It then starts by itself when you log in." ;;
+*) echo "Custom Island is installed: open it from the app menu. After a first install, log out and back in once." ;;
+esac
 exit 0

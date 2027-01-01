@@ -2,35 +2,35 @@
 
 ## [⬇ Download for Windows: Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe)
 
-For Windows 10 and 11. Open it to install Island as an app. [More about the Windows version](windows/README.md). From [What it does](#what-it-does) on, this page is about the GNOME version for Linux.
+For Windows 10 and 11. Open it to install Island as an app. [More about the Windows version](windows/README.md). From [What it does](#what-it-does) on, this page is about the Linux version.
 
-A Dynamic-Island-style pill for the GNOME Shell top bar. Music, notifications, volume, charging and things you copy pop out of it, then it shrinks back out of the way.
+A Dynamic-Island-style pill at the top of the screen, for GNOME and Gleam OS. Music, notifications, volume, charging and things you copy pop out of it, then it shrinks back out of the way.
 
-Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer).
+Works on GNOME Shell 46, 47 and 48 (Ubuntu 24.04 and newer, Fedora 40 and newer), and on Gleam OS's own desktop, Cutefish ([what is different there](#on-gleam-os)).
 
 
 ## Setup
 
 | | Linux | Windows | Phone |
 |---|---|---|---|
-| Needs | GNOME 46, 47 or 48 | Windows 10 (2004) or 11, 64-bit | a separate app: [Island for Android](https://github.com/Htnameh50959/IslandApp) |
-| Download | [.deb package](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/custom-island_1.1.0_all.deb) | [Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe) | |
+| Needs | GNOME 46, 47 or 48, or Gleam OS | Windows 10 (2004) or 11, 64-bit | a separate app: [Island for Android](https://github.com/Htnameh50959/IslandApp) |
+| Download | [.deb package](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.2.0/custom-island_1.2.0_all.deb) | [Island-Setup.exe](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/windows-v1.1.1/Island-Setup.exe) | |
 
-### Linux (Ubuntu 24.04, Mint 22, Debian 13 and newer)
+### Linux (Ubuntu 24.04, Mint 22, Debian 13, Gleam OS and newer)
 
-1. Download **[custom-island_1.1.0_all.deb](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/custom-island_1.1.0_all.deb)**.
+1. Download **[custom-island_1.2.0_all.deb](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.2.0/custom-island_1.2.0_all.deb)**.
 2. Open a terminal in the folder it's in and run:
 
    ```sh
-   sudo apt install ./custom-island_1.1.0_all.deb
+   sudo apt install ./custom-island_1.2.0_all.deb
    ```
-3. Log out and back in. GNOME loads new extensions only at login.
+3. Log out and back in. GNOME loads new extensions only at login. On Gleam OS you can skip this.
 4. Open **Custom Island** from the app menu to turn it on or off and change its settings.
 
 * **Update:** click **Update** in the Custom Island app, or install the newer .deb.
 * **Remove:** `sudo apt remove custom-island`
 * **Fedora and others with GNOME:** use [`install.sh`](#other-ways-to-install-on-linux) instead of the package.
-* **GleamOS, KDE, Cinnamon, Xfce:** the island can't appear there, because it is part of GNOME's top bar.
+* **KDE, Cinnamon, Xfce:** the island can't appear there: it is made for GNOME and for Gleam OS's Cutefish desktop.
 
 ### Windows
 
@@ -75,9 +75,19 @@ With GNOME's **Reduce animation** on, the island changes without moving.
 
 Size, roundness, animation speed, hover delays, how long each pop-out stays, Do Not Disturb behaviour and more are all in the settings window.
 
+## On Gleam OS
+
+Gleam OS runs its own desktop, Cutefish, which has no GNOME extensions. There the island is a small program of its own (`standalone/`) that starts when you log in. It looks the same and has the same settings app. What is different:
+
+* It always floats below the top bar: Cutefish doesn't let other programs into its bar.
+* Cutefish keeps showing its own notification and volume pop-ups too. You can turn the notification pop-ups off for each app in Cutefish's **Settings → Notifications** ("Notification Center only"). The island still shows them, unless you turn on **Respect per-app settings** in its settings.
+* Notification cards have **Clear**, **Open** and a button for a link, but not the app's own buttons: only the desktop can press those.
+* Windows that are set to stay on top, like the installer of Gleam OS, cover the island.
+* There are no hotspot messages and no clipboard sync with PhoneLink.
+
 ## Other ways to install on Linux
 
-**One file for Windows and Linux:** [Install-CustomIsland.cmd](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/Install-CustomIsland.cmd) finds the newest version for the computer it runs on, checks it and installs it. In Windows double-click it. In Linux (Ubuntu, Mint, Debian, GleamOS) run `bash Install-CustomIsland.cmd` in its folder.
+**One file for Windows and Linux:** [Install-CustomIsland.cmd](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.2.0/Install-CustomIsland.cmd) finds the newest version for the computer it runs on, checks it and installs it. In Windows double-click it. In Linux (Ubuntu, Mint, Debian, GleamOS) run `bash Install-CustomIsland.cmd` in its folder.
 
 You need GNOME's `glib-compile-schemas` (installed with GNOME).
 
@@ -92,11 +102,11 @@ Then **log out and back in**. On Wayland (the default on Ubuntu and Fedora) GNOM
 
 ### As a .deb package (Ubuntu 24.04, Mint 22, Debian 13 and newer)
 
-**[⬇ Download custom-island_1.1.0_all.deb](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.1.0/custom-island_1.1.0_all.deb)**, then `sudo apt install ./custom-island_1.1.0_all.deb` in the folder it's in. Or build it yourself:
+**[⬇ Download custom-island_1.2.0_all.deb](https://github.com/Htnameh50959/CustomIsland-for-laptop/releases/download/linux-v1.2.0/custom-island_1.2.0_all.deb)**, then `sudo apt install ./custom-island_1.2.0_all.deb` in the folder it's in. Or build it yourself:
 
 ```sh
-packaging/build-deb.sh          # makes dist/custom-island_1.1.0_all.deb
-sudo apt install ./dist/custom-island_1.1.0_all.deb
+packaging/build-deb.sh          # makes dist/custom-island_1.2.0_all.deb
+sudo apt install ./dist/custom-island_1.2.0_all.deb
 ```
 
 Then log out and back in. Remove it with `sudo apt remove custom-island`.
@@ -128,7 +138,9 @@ Press **Uninstall…** in the Custom Island app, or run:
 
 ## If it isn't working
 
-**Gleam OS, KDE, Cinnamon or another desktop.** The island is part of GNOME's top bar, so it can't appear on other desktops (Gleam OS uses Cutefish). The Custom Island app does show up in the app menu there and says what is missing. To see the island, install GNOME (`sudo apt install gnome-shell gnome-session`), run `./install.sh` again, then choose GNOME at the login screen. On Debian based systems such as Gleam OS, `apt` also brings GNOME's own login screen (`gdm3`); if it asks which one to use, keep the one you have.
+**Nothing on Gleam OS.** Open **Custom Island** from the app menu: that starts the island if it isn't running, and says whether it is on. Then copy a link; with nothing to show, the island hides.
+
+**KDE, Cinnamon or another desktop.** The island can't appear there. The Custom Island app does show up in the app menu and says what is missing. To see the island, install GNOME (`sudo apt install gnome-shell gnome-session`), run `./install.sh` again, then choose GNOME at the login screen. On Debian based systems `apt` also brings GNOME's own login screen (`gdm3`); if it asks which one to use, keep the one you have.
 
 **Nothing shows up after installing.** GNOME hasn't loaded it yet: log out and back in. Then check:
 
@@ -173,6 +185,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 | `settingsui.js` | The settings pages |
 | `prefs.js` | Shows them in GNOME's Extensions app |
 | `app.js`, `app/` | The Custom Island app in the menu, and its window for desktops without GNOME |
+| `standalone/` | The island on Gleam OS: `island.py` (window and views), `sources.py` (music, notifications, volume…), `rules.py` (what shows and for how long) |
 | `schemas/` | Settings schema |
 | `stylesheet.css` | Styles |
 | `install.sh` | Copies the extension into place, compiles the schema, enables it and adds the app to the menu |
@@ -180,7 +193,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 
 ## Tests
 
-`tests/shell.sh` runs the extension in a GNOME Shell of its own, asks questions with `notify-send`, answers them on the island and photographs every view. It changes the account it runs in, so it runs on GitHub (`.github/workflows/linux.yml`), not on your computer.
+`tests/shell.sh` runs the extension in a GNOME Shell of its own, asks questions with `notify-send`, answers them on the island and photographs every view. It changes the account it runs in, so it runs on GitHub (`.github/workflows/linux.yml`), not on your computer. `python3 tests/test_rules.py` tests the rules of the Gleam OS island anywhere, and `standalone/island.py --demo expanded` shows one of its views.
 
 ## Build a zip (for extensions.gnome.org)
 

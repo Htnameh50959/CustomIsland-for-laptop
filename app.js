@@ -21,7 +21,36 @@ try {
 } catch {
     // installed with install.sh
 }
-const inGnome = (GLib.getenv('XDG_CURRENT_DESKTOP') ?? '').split(':').includes('GNOME');
+const desktops = (GLib.getenv('XDG_CURRENT_DESKTOP') ?? '').split(':');
+const inGnome = desktops.includes('GNOME');
+
+// Gleam OS and other Cutefish desktops have an island of their own: standalone/island.py.
+const ISLAND = `${APP_ID}.Island`;
+const ISLAND_PATH = '/io/github/Htnameh50959/CustomIsland/Island';
+const onCutefish = !inGnome && (desktops.includes('Cutefish') || hasOwner('org.cutefish.Services'));
+
+function hasOwner(name) {
+    try {
+        return Gio.DBus.session.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+            'NameHasOwner', new GLib.Variant('(s)', [name]), null, Gio.DBusCallFlags.NONE, 1000, null).deepUnpack()[0];
+    } catch {
+        return false;
+    }
+}
+
+const startIsland = (...args) =>
+    Gio.Subprocess.new(['/usr/bin/python3', '-I', file('standalone/island.py'), ...args], Gio.SubprocessFlags.NONE);
+
+// The version of the island that runs, or null when none does.
+function runningIsland() {
+    try {
+        return Gio.DBus.session.call_sync(ISLAND, ISLAND_PATH, 'org.freedesktop.DBus.Properties', 'Get',
+            new GLib.Variant('(ss)', [ISLAND, 'Version']), null, Gio.DBusCallFlags.NO_AUTO_START, 1000, null)
+            .recursiveUnpack()[0];
+    } catch {
+        return null;
+    }
+}
 
 function islandSettings() {
     const source = Gio.SettingsSchemaSource.new_from_directory(
@@ -126,16 +155,47 @@ function uninstall(window) {
     ask.present(window);
 }
 
-function islandPage(window) {
-    const shell = shellSettings();
-    const page = new Adw.PreferencesPage({title: 'Island', icon_name: 'preferences-system-symbolic'});
+// The two rows at the top on Cutefish: whether the island runs, and on/off.
+function standaloneRows(window, settings) {
+    const status = new Adw.ActionRow({title_lines: 0, subtitle_lines: 0, use_markup: false});
+    const toggle = new Adw.SwitchRow({title: 'Show the island'});
+    const describeIt = running => {
+        [status.title, status.subtitle] = running
+            ? ['The island is on', 'It appears at the top of the screen when there is something to show, such as music or a notification.']
+            : settings.get_boolean('show-island')
+                ? ['The island isn’t running', 'Turn it off and on again below. If that doesn’t help, log out and back in.']
+                : ['The island is off', 'Turn it on below.'];
+    };
+    settings.bind('show-island', toggle, 'active', Gio.SettingsBindFlags.DEFAULT);
+    // It stops by itself when it's turned off
+    const changed = settings.connect('changed::show-island', () => {
+        Gio.Settings.sync();
+        if (settings.get_boolean('show-island'))
+            startIsland();
+    });
+    const watch = Gio.bus_watch_name(Gio.BusType.SESSION, ISLAND, Gio.BusNameWatcherFlags.NONE,
+        () => describeIt(true), () => describeIt(false));
+    window.connect('close-request', () => {
+        settings.disconnect(changed);
+        Gio.bus_unwatch_name(watch);
+        return false;
+    });
+    if (settings.get_boolean('show-island')) {
+        const running = runningIsland();
+        if (running === null)
+            startIsland();
+        else if (installed && running !== installed)
+            startIsland('--replace');
+    }
+    return [status, toggle];
+}
 
+function gnomeRows(window) {
+    const shell = shellSettings();
     const status = new Adw.ActionRow({title_lines: 0, subtitle_lines: 0, use_markup: false});
     const refresh = () => askShell(info => {
         [status.title, status.subtitle] = describe(info, shell);
     });
-    const top = new Adw.PreferencesGroup();
-    top.add(status);
 
     const toggle = new Adw.SwitchRow({title: 'Show the island', sensitive: shell !== null});
     if (shell) {
@@ -151,8 +211,6 @@ function islandPage(window) {
         shell.connect('changed', load);
         window._shell = shell; // keep alive with the window
     }
-    top.add(toggle);
-    page.add(top);
 
     // GNOME says when it has really turned the island on or off
     const sub = Gio.DBus.session.signal_subscribe('org.gnome.Shell', 'org.gnome.Shell.Extensions',
@@ -162,6 +220,14 @@ function islandPage(window) {
         return false;
     });
     refresh();
+    return [status, toggle];
+}
+
+function islandPage(window, settings) {
+    const page = new Adw.PreferencesPage({title: 'Island', icon_name: 'preferences-system-symbolic'});
+    const top = new Adw.PreferencesGroup();
+    (onCutefish ? standaloneRows(window, settings) : gnomeRows(window)).forEach(row => top.add(row));
+    page.add(top);
 
     const row = updateRow(window, HERE, 'Htnameh50959/CustomIsland-for-laptop', 'custom-island', () => {
         // The new version's own app
@@ -190,8 +256,9 @@ app.connect('activate', () => {
     let window = app.active_window;
     if (!window) {
         window = new Adw.PreferencesWindow({application: app, title: 'Custom Island', icon_name: APP_ID});
-        window.add(islandPage(window));
-        addSettingsPages(window, islandSettings(), metadata);
+        const settings = islandSettings();
+        window.add(islandPage(window, settings));
+        addSettingsPages(window, settings, metadata, onCutefish);
         window.set_default_size(720, 760); // room for the names of all four pages
     }
     window.present();

@@ -3,7 +3,7 @@ name: linux
 on:
   push:
     branches: ["**"]
-    paths: ["*.js", "*.css", "metadata.json", "schemas/**", "install.sh", "uninstall.sh", "app/**", "tests/**", ".github/workflows/linux.yml"]
+    paths: ["*.js", "*.css", "metadata.json", "schemas/**", "install.sh", "uninstall.sh", "app/**", "standalone/**", "packaging/**", "tests/**", ".github/workflows/linux.yml"]
   workflow_dispatch:
 
 jobs:
@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Test the rules of the island outside GNOME
+        run: python3 tests/test_rules.py
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gjs gir1.2-gtk-4.0 gir1.2-adw-1 xvfb imagemagick dbus-x11 adwaita-icon-theme fonts-cantarell libglib2.0-bin gnome-shell gsettings-desktop-schemas gir1.2-soup-3.0 gir1.2-gnomedesktop-3.0 yaru-theme-gnome-shell librsvg2-common dconf-gsettings-backend libnotify-bin >/dev/null
       - name: Test the island
         run: tests/shell.sh "$RUNNER_TEMP/shots"

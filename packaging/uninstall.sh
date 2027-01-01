@@ -16,6 +16,9 @@ main() {
         rm -rf "$schemas"
         return 1
     fi
+    # Gleam OS: stop the island that runs
+    gdbus call --session --timeout 3 -d io.github.Htnameh50959.CustomIsland.Island \
+        -o /io/github/Htnameh50959/CustomIsland/Island -m io.github.Htnameh50959.CustomIsland.Island.Quit >/dev/null 2>&1
     # Off GNOME's lists. The marker goes too, so a later install turns the island on again.
     /usr/bin/python3 -I - "$UUID" <<'PY'
 import sys

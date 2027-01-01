@@ -10,7 +10,8 @@ import {KEYS} from './keys.js';
 // Titles and subtitles are markup: a bare "&" left the whole text empty.
 const plain = text => (text ?? '').replace(/&/g, '&amp;');
 
-export function addSettingsPages(window, settings, metadata) {
+// standalone: for the island outside GNOME (standalone/island.py), without what only GNOME's can do.
+export function addSettingsPages(window, settings, metadata, standalone = false) {
     const handlerIds = [];
     window._settings = settings; // keep alive with the window
     window.set_default_size(620, 760);
@@ -51,7 +52,7 @@ export function addSettingsPages(window, settings, metadata) {
 
     const group = (page, title, description, rows) => {
         const g = new Adw.PreferencesGroup({title: plain(title), description: plain(description)});
-        rows.forEach(r => g.add(r));
+        rows.filter(Boolean).forEach(r => g.add(r));
         page.add(g);
         return g;
     };
@@ -117,20 +118,20 @@ export function addSettingsPages(window, settings, metadata) {
         ['left', 'Left of the date and time'],
     ]);
     const besideGap = pixels('beside-gap', 'Space from the date and time', 'Pixels', 0, 40, 1);
-    forPositions(hideIdle, ['below', 'beside-clock']);
-    forPositions(idleWidth, ['below', 'beside-clock']);
-    forPositions(height, ['below']);
-    forPositions(side, ['beside-clock']);
-    forPositions(besideGap, ['beside-clock']);
+    if (!standalone) { // there it always floats below the bar
+        forPositions(hideIdle, ['below', 'beside-clock']);
+        forPositions(idleWidth, ['below', 'beside-clock']);
+        forPositions(height, ['below']);
+        forPositions(side, ['beside-clock']);
+        forPositions(besideGap, ['beside-clock']);
+    }
 
     group(look, 'Position', null, [
-        choice('position', 'Where the island sits', null, [
+        ...standalone ? [] : [choice('position', 'Where the island sits', null, [
             ['below', 'Float below the top bar'],
             ['beside-clock', 'Next to the date and time'],
             ['replace-clock', 'In place of the date and time'],
-        ]),
-        side,
-        besideGap,
+        ]), side, besideGap],
         hideIdle,
         pixels('top-gap', 'Gap above', 'Pixels', 0, 40, 1),
     ]);
@@ -160,7 +161,9 @@ export function addSettingsPages(window, settings, metadata) {
         title: 'Notifications', icon_name: 'preferences-system-notifications-symbolic',
     });
     group(notif, 'Where they appear', null, [
-        toggle('suppress-gnome-banners', 'Stop GNOME banners — show notifications in the Island',
+        standalone ? toggle('suppress-gnome-banners', 'Show notifications in the island',
+            'The desktop shows its own pop-ups too. You can turn those off for each app in its Settings → Notifications')
+        : toggle('suppress-gnome-banners', 'Stop GNOME banners — show notifications in the Island',
             'Hides system notification banners while Custom Island is active, so they pop up only here. Notifications stay in the notification list under the clock. Protected system prompts can still appear.'),
     ]);
     group(notif, 'Which ones', 'Live activities (calls, navigation, timers) stay until they finish. Phone notifications from Notify Bridge count as normal notifications', [
@@ -183,7 +186,8 @@ export function addSettingsPages(window, settings, metadata) {
     });
     group(more, 'Volume and brightness', null, [
         toggle('suppress-gnome-osd', 'Show in the island',
-            'Replace GNOME’s volume/brightness pop-up. In fullscreen GNOME’s is used'),
+            standalone ? 'The desktop shows its own volume and brightness pop-up too'
+                : 'Replace GNOME’s volume/brightness pop-up. In fullscreen GNOME’s is used'),
         seconds('osd-ms', 'Show for', 'Seconds', 0.5, 10),
     ]);
     const chargeFor = seconds('charge-ms', 'Show for', 'Seconds', 0.5, 15);
@@ -192,10 +196,10 @@ export function addSettingsPages(window, settings, metadata) {
         toggle('show-charging', 'Show when the charger is plugged in'),
         chargeFor,
     ]);
-    group(more, 'Privacy & hotspot', null, [
+    group(more, standalone ? 'Privacy' : 'Privacy & hotspot', null, [
         toggle('privacy-indicators', 'Mic & camera in use',
             'Orange mic / green camera pill while an app is using them'),
-        toggle('hotspot-devices', 'Hotspot devices',
+        standalone ? null : toggle('hotspot-devices', 'Hotspot devices',
             'Show Wi-Fi hotspot on and how many devices are connected'),
     ]);
 

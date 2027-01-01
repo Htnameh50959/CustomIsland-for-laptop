@@ -20,6 +20,9 @@ main() {
         *) echo "Unknown option: $1 (only --keep-settings)" >&2; return 2 ;;
     esac
 
+    # Gleam OS: stop the island that runs
+    gdbus call --session --timeout 3 -d io.github.Htnameh50959.CustomIsland.Island \
+        -o /io/github/Htnameh50959/CustomIsland/Island -m io.github.Htnameh50959.CustomIsland.Island.Quit >/dev/null 2>&1
     # While its files are still there, so a running GNOME takes the island down properly
     gnome-extensions disable "$UUID" 2>/dev/null
     # ...and off GNOME's lists, also when GNOME isn't running
@@ -38,6 +41,7 @@ PY
     fi
 
     rm -rf "$DEST" "${XDG_CACHE_HOME:-$HOME/.cache}/custom-island" || return 1
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/custom-island-standalone.desktop"
     rm -f "$DATA/applications/$APP_ID.desktop" "$DATA/icons/hicolor/scalable/apps/$APP_ID.svg" || return 1
     update-desktop-database "$DATA/applications" 2>/dev/null
     echo "Custom Island is removed."

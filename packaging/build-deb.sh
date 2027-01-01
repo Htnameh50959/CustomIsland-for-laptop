@@ -3,7 +3,7 @@
 #   packaging/build-deb.sh [OUTPUT_FOLDER]      default: dist/
 set -euo pipefail
 umask 022
-VERSION=1.1.0
+VERSION=1.2.0
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(dirname "$HERE")"
 OUT="${1:-$SRC/dist}"; mkdir -p "$OUT"
@@ -17,6 +17,8 @@ install -D -m 644 -t "$EXT" "$SRC"/{extension,island,keys,motion,mpris,privacy,p
     "$SRC"/{metadata.json,stylesheet.css}
 install -D -m 644 -t "$EXT/app" "$SRC/app/no-gnome.py"
 install -m 755 "$SRC/app/custom-island.sh" "$EXT/app/"
+install -D -m 644 -t "$EXT/standalone" "$SRC"/standalone/{rules,sources}.py
+install -m 755 "$SRC/standalone/island.py" "$EXT/standalone/"
 install -m 755 "$HERE"/{uninstall.sh,extension-on.py,updates.py,install-update.sh} "$EXT/"
 install -D -m 644 -t "$EXT/schemas" "$SRC"/schemas/*.gschema.xml
 glib-compile-schemas --strict "$EXT/schemas"
@@ -58,7 +60,7 @@ cat >"$ROOT/usr/share/applications/$APP_ID.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Custom Island
-Comment=Settings for the island in the top bar
+Comment=Settings for the island at the top of the screen
 Exec=/usr/bin/custom-island
 Icon=$APP_ID
 Terminal=false
@@ -76,7 +78,19 @@ TryExec=/usr/share/gnome-shell/extensions/$UUID/extension-on.py
 OnlyShowIn=GNOME;
 NoDisplay=true
 EOF
-echo /etc/xdg/autostart/custom-island-extension.desktop >"$ROOT/DEBIAN/conffiles"
+# Gleam OS (Cutefish) has no GNOME extensions: there the island is a program of its own
+cat >"$ROOT/etc/xdg/autostart/custom-island-standalone.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Custom Island
+Comment=The island at the top of the screen
+Exec=/usr/bin/python3 -I /usr/share/gnome-shell/extensions/$UUID/standalone/island.py
+TryExec=/usr/share/gnome-shell/extensions/$UUID/standalone/island.py
+Icon=$APP_ID
+OnlyShowIn=Cutefish;
+NoDisplay=true
+EOF
+printf '/etc/xdg/autostart/custom-island-%s.desktop\n' extension standalone >"$ROOT/DEBIAN/conffiles"
 cat >"$ROOT/DEBIAN/control" <<EOF
 Package: custom-island
 Version: $VERSION
@@ -86,13 +100,14 @@ Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
 Section: gnome
 Priority: optional
 Homepage: https://github.com/Htnameh50959/CustomIsland-for-laptop
-Depends: gjs, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-gtk-4.0, gir1.2-adw-1, libglib2.0-bin
-Recommends: pkexec
+Depends: gjs, python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gtk-4.0, gir1.2-adw-1, libglib2.0-bin, pulseaudio-utils
+Recommends: pkexec, adwaita-icon-theme
 Suggests: gnome-shell (>= 46), gnome-session
-Description: Dynamic Island for the GNOME top bar
+Description: Dynamic Island for GNOME and Gleam OS
  Music, notifications, volume, charging and copied text pop out of a small
- pill in GNOME's top bar. Comes with an app for its settings.
+ pill at the top of the screen. Comes with an app for its settings.
  .
- The island shows only in a GNOME session (GNOME 46, 47 or 48).
+ The island shows in a GNOME session (GNOME 46, 47 or 48) and on Gleam OS's
+ own desktop, Cutefish.
 EOF
 dpkg-deb --root-owner-group -Zxz --build "$ROOT" "$OUT/custom-island_${VERSION}_all.deb"
