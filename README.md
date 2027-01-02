@@ -77,12 +77,12 @@ Size, roundness, animation speed, hover delays, how long each pop-out stays, Do 
 
 ## On Gleam OS
 
-Gleam OS runs its own desktop, Cutefish, which has no GNOME extensions. There the island is a small program of its own (`standalone/`) that starts when you log in. It looks the same and has the same settings app. What is different:
+Gleam OS runs its own desktop, Cutefish, which has no GNOME extensions. There the island is a small program of its own (`standalone/`) that starts when you log in. It has the same views and the same settings app, and is made of the desktop's own liquid glass: what is behind it bends and blurs through it, and it is light or dark with the desktop. **Liquid glass** in the settings turns that off, for the dark island of the other systems; where the desktop has no such glass, the island is dark too. What is different:
 
 * It always floats below the top bar: Cutefish doesn't let other programs into its bar.
 * Cutefish keeps showing its own notification and volume pop-ups too. You can turn the notification pop-ups off for each app in Cutefish's **Settings → Notifications** ("Notification Center only"). The island still shows them, unless you turn on **Respect per-app settings** in its settings.
 * Notification cards have **Clear**, **Open** and a button for a link, but not the app's own buttons: only the desktop can press those.
-* Windows that are set to stay on top, like the installer of Gleam OS, cover the island.
+* Where the desktop has no liquid glass, windows that are set to stay on top cover the island.
 * There are no hotspot messages and no clipboard sync with PhoneLink.
 
 ## Other ways to install on Linux
@@ -185,7 +185,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 | `settingsui.js` | The settings pages |
 | `prefs.js` | Shows them in GNOME's Extensions app |
 | `app.js`, `app/` | The Custom Island app in the menu, and its window for desktops without GNOME |
-| `standalone/` | The island on Gleam OS: `island.py` (window and views), `sources.py` (music, notifications, volume…), `rules.py` (what shows and for how long) |
+| `standalone/` | The island on Gleam OS: `island.py` (window and views), `glass.py` (the desktop's liquid glass), `sources.py` (music, notifications, volume…), `rules.py` (what shows and for how long) |
 | `schemas/` | Settings schema |
 | `stylesheet.css` | Styles |
 | `install.sh` | Copies the extension into place, compiles the schema, enables it and adds the app to the menu |
@@ -193,7 +193,7 @@ Most often this is an unsupported GNOME version. Check yours with `gnome-shell -
 
 ## Tests
 
-`tests/shell.sh` runs the extension in a GNOME Shell of its own, asks questions with `notify-send`, answers them on the island and photographs every view. It changes the account it runs in, so it runs on GitHub (`.github/workflows/linux.yml`), not on your computer. `python3 tests/test_rules.py` tests the rules of the Gleam OS island anywhere, and `standalone/island.py --demo expanded` shows one of its views.
+`tests/shell.sh` runs the extension in a GNOME Shell of its own, asks questions with `notify-send`, answers them on the island and photographs every view. It changes the account it runs in, so it runs on GitHub (`.github/workflows/linux.yml`), not on your computer. `python3 tests/test_rules.py` and `python3 tests/test_glass.py` test the rules and glass of the Gleam OS island anywhere, and `standalone/island.py --demo expanded` shows one of its views.
 
 ## Build a zip (for extensions.gnome.org)
 

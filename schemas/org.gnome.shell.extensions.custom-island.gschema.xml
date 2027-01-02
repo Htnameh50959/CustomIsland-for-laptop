@@ -4,6 +4,9 @@
     <key name="show-island" type="b"><default>true</default>
       <summary>Show the island on desktops that aren't GNOME. In GNOME its list of extensions decides</summary></key>
 
+    <key name="liquid-glass" type="b"><default>true</default>
+      <summary>On Gleam OS: the island is made of the desktop's own liquid glass</summary></key>
+
     <!-- look & position -->
     <key name="position" type="s">
       <choices>

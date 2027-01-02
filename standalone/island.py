@@ -1,14 +1,14 @@
 #!/usr/bin/python3 -I
 """The island for desktops that aren't GNOME (Gleam OS and other Cutefish desktops): a pill that
-floats under the top bar, with the sizes, colours and timing of island.js.
+floats under the top bar, with the sizes and timing of island.js.
 
     island.py                       runs it; does nothing when it already runs or is turned off
     island.py --replace             takes over from one that runs, after an update
     island.py --quit                stops it
     island.py --demo VIEW [--still] shows one view with made-up content
 
-Cutefish doesn't let other programs add to its bar or float native windows above others, so this is
-an X11 pop-up (through Xwayland): it stays above windows, and never takes the keyboard."""
+On Cutefish its body is the desktop's own liquid glass (glass.py), in a native window that is always there
+and see-through: a new window would take the keyboard each time. Without the glass it is an X11 pop-up."""
 import locale
 import os
 import pathlib
@@ -19,7 +19,8 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-os.environ["GDK_BACKEND"] = "x11"
+# Importing Gdk already opens the display, so this comes first
+os.environ["GDK_BACKEND"] = "x11" if "--x11" in sys.argv else "wayland,x11"
 
 import cairo
 import gi
@@ -27,6 +28,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
+import glass
 import rules
 import sources
 
@@ -41,37 +43,41 @@ WIDTH, HEIGHT, TOP = 720, 620, 12       # the see-through window; the pill hangs
 VIEWS = "idle compact expanded osd brightness charge status privacy link email phone text secret notif notif-open call"
 
 GREEN, ORANGE, BLUE, GREY, VIOLET = "#30d158", "#ff9f0a", "#0a84ff", "#8e8e93", "#5e5ce6"
+# On dark glass, on the island's own dark body, and on light glass. The names are those in the CSS below.
+DARK = {"ink": "#ffffff", "soft": "#dcdce2", "faint": "#c4c4cc", "green": "#30d158", "orange": "#ff9f0a", "sky": "#64d2ff"}
+PILL = DARK | {"soft": "#b4b4ba", "faint": "#8e8e93"}
+LIGHT = {"ink": "#1c1c1e", "soft": "#2c2c30", "faint": "#424248", "green": "#157a35", "orange": "#b25000", "sky": "#0060c0"}
 # stylesheet.css, for GTK. 10px is a size on a 100 % screen; css() makes it fit the others.
 CSS = """
 * { all: unset; }
-window { color: #ffffff; font-family: "Inter", "Cantarell", "Noto Sans", sans-serif; }
+window { color: @ink; font-family: "Inter", "Cantarell", "Noto Sans", sans-serif; }
 .clock { font-weight: 700; font-size: 10.5pt; }
 .clock, .time, .percent { font-feature-settings: "tnum"; }
 .title { font-weight: 700; font-size: 11.5pt; }
-.artist { color: #a1a1a6; font-size: 10pt; }
-.small { color: #8e8e93; font-size: 8.5pt; font-weight: 600; }
-.time { color: #8e8e93; font-size: 8.5pt; }
+.artist { color: @soft; font-size: 10pt; }
+.small { color: @faint; font-size: 8.5pt; font-weight: 600; }
+.time { color: @faint; font-size: 8.5pt; }
 .label { font-weight: 600; font-size: 10pt; }
 .percent { font-weight: 700; font-size: 10pt; }
 .note-title { font-weight: 700; font-size: 10.5pt; }
-.note-body { color: #c7c7cc; font-size: 9.5pt; }
-.green { color: #30d158; } .orange { color: #ff9f0a; } .sky { color: #64d2ff; } .grey { color: #8e8e93; }
+.note-body { color: @soft; font-size: 9.5pt; }
+.green { color: @green; } .orange { color: @orange; } .sky { color: @sky; } .grey { color: @faint; }
 button { border-radius: 999px; }
 button:disabled { opacity: 0.35; }
 .control { padding: 6px; }
-.control:hover { background-color: rgba(255,255,255,0.12); }
-.control:active { background-color: rgba(255,255,255,0.22); }
-.close { padding: 5px; color: #aeaeb2; background-color: rgba(255,255,255,0.10); }
-.close:hover { color: #ffffff; background-color: rgba(255,255,255,0.20); }
-.close:active { background-color: rgba(255,255,255,0.28); }
-.link { padding: 4px 10px; color: #64d2ff; font-size: 9pt; font-weight: 600;
-  background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.22); }
-.link:hover { background-color: rgba(255,255,255,0.18); }
+.control:hover { background-color: alpha(@ink,0.12); }
+.control:active { background-color: alpha(@ink,0.22); }
+.close { padding: 5px; color: @soft; background-color: alpha(@ink,0.10); }
+.close:hover { color: @ink; background-color: alpha(@ink,0.20); }
+.close:active { background-color: alpha(@ink,0.28); }
+.link { padding: 4px 10px; color: @sky; font-size: 9pt; font-weight: 600;
+  background-color: alpha(@ink,0.14); border: 1px solid alpha(@ink,0.22); }
+.link:hover { background-color: alpha(@ink,0.18); }
 .action { padding: 5px 14px; font-size: 9pt; font-weight: 600;
-  background-color: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.22); }
-.action:hover { background-color: rgba(255,255,255,0.24); }
-.action:active { background-color: rgba(255,255,255,0.32); }
-.main { background-color: rgba(10,132,255,0.90); border-color: rgba(255,255,255,0.30); }
+  background-color: alpha(@ink,0.16); border: 1px solid alpha(@ink,0.22); }
+.action:hover { background-color: alpha(@ink,0.24); }
+.action:active { background-color: alpha(@ink,0.32); }
+.main { color: #ffffff; background-color: rgba(10,132,255,0.90); border-color: alpha(@ink,0.30); }
 .main:hover { background-color: #409cff; }
 .main:active { background-color: #0060df; }
 """
@@ -150,6 +156,18 @@ class Tween:
     animated = True
 
 
+class Ink:
+    """What is drawn here, on dark or light glass."""
+    dark, rgb = True, (1, 1, 1)
+
+    @classmethod
+    def use(cls, dark):
+        cls.dark = dark
+        colour = Gdk.RGBA()
+        colour.parse((DARK if dark else LIGHT)["ink"])
+        cls.rgb = colour.red, colour.green, colour.blue
+
+
 class Painted(Gtk.DrawingArea):
     """A part that is drawn here. Sizes are whole pixels."""
 
@@ -168,11 +186,11 @@ class Track(Painted):
 
     def __init__(self, w, thick):
         super().__init__(w, thick)
-        self.part, self.colour = Tween(0), (1, 1, 1)
+        self.part, self.colour = Tween(0), Ink.rgb
 
     def paint(self, cr, w, h):
         rounded(cr, 0, 0, w, h, h / 2)
-        cr.set_source_rgba(1, 1, 1, .18)
+        cr.set_source_rgba(*Ink.rgb, .18)
         cr.fill()
         full = w * max(0, min(1, self.part.value))
         if full >= 1:
@@ -188,7 +206,7 @@ class Bars(Painted):
     def __init__(self, count, most, k):
         self.k, self.most, self.rest = k, most, 3 * k
         super().__init__(round((count * 5 - 2) * k), round(most))
-        self.bars, self.colour = [Tween(self.rest) for _ in range(count)], (1, 1, 1)
+        self.bars, self.colour = [Tween(self.rest) for _ in range(count)], Ink.rgb
 
     def beat(self, playing):
         for still, bar in zip(self.STILL, self.bars):
@@ -234,7 +252,7 @@ class Picture(Painted):
             if isinstance(icon, str):
                 icon = Gio.ThemedIcon.new_with_default_fallbacks(icon)
             found = self.themes.lookup_by_gicon(icon, big, Gtk.IconLookupFlags.FORCE_SIZE)
-            return found.load_symbolic(Gdk.RGBA(1, 1, 1, 1))[0] if found else None
+            return found.load_symbolic(Gdk.RGBA(*Ink.rgb, 1))[0] if found else None
         except (GLib.Error, TypeError) as problem:
             sources.log("picture", problem)
             return None
@@ -243,7 +261,7 @@ class Picture(Painted):
         if self.picture is None:
             if self.radius:
                 rounded(cr, 0, 0, w, h, self.radius)
-                cr.set_source_rgb(.173, .173, .18)
+                cr.set_source_rgba(*Ink.rgb, .14)
                 cr.fill()
             self._icon(cr, self._load(self.fallback, self.icon_size), w / 2, h / 2, .56)
             return
@@ -298,12 +316,24 @@ class Island:
         self.look = look
 
         screen = Gdk.Screen.get_default()
-        # Without an owner of its own, Cutefish would tie the pop-up to the window in use and hide it along with that.
-        self.owner = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        self.owner.realize()
-        self.window = window = Gtk.Window(type=Gtk.WindowType.POPUP, title="Custom Island", app_paintable=True,
-                                          transient_for=self.owner, accept_focus=False,
-                                          type_hint=Gdk.WindowTypeHint.NOTIFICATION)
+        try:
+            self.glass = glass.Glass(Gdk.Display.get_default())
+            self.window = window = Gtk.Window(title="Custom Island", app_paintable=True, decorated=False, resizable=False)
+            window.connect("notify::is-active", lambda *_: window.is_active() and self.desktop.give_back_focus(self.over))
+            window.connect("delete-event", lambda *_: True)
+        except OSError as problem:
+            if type(Gdk.Display.get_default()).__name__ == "GdkWaylandDisplay" and "--x11" not in sys.argv:
+                sources.log("glass", problem)
+                os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", __file__, *sys.argv[1:], "--x11"])
+            self.glass = None
+            # Without an owner of its own, Cutefish would tie the pop-up to the window in use and hide it along with that.
+            self.owner = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+            self.owner.realize()
+            self.window = window = Gtk.Window(type=Gtk.WindowType.POPUP, title="Custom Island", app_paintable=True,
+                                              transient_for=self.owner, accept_focus=False,
+                                              type_hint=Gdk.WindowTypeHint.NOTIFICATION)
+        self.desktop = sources.Desktop(Gio.bus_get_sync(Gio.BusType.SESSION, None), self.dnd_changed,
+                                       lambda: self.after("rebuild", 60, self.rebuild))
         window.set_visual(screen.get_rgba_visual() or screen.get_system_visual())
         mask = Gdk.EventMask
         window.add_events(mask.BUTTON_PRESS_MASK | mask.BUTTON_RELEASE_MASK | mask.SCROLL_MASK | mask.SMOOTH_SCROLL_MASK
@@ -314,7 +344,7 @@ class Island:
         window.connect("enter-notify-event", self._crossed, True)
         window.connect("leave-notify-event", self._crossed, False)
         window.connect("button-release-event", self._clicked)
-        window.connect("scroll-event", self._scrolled)
+        window.connect("scroll-event", lambda *args: self._scrolled(*args) or True)
         self.provider = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(screen, self.provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
 
@@ -324,6 +354,11 @@ class Island:
         look.connect("notify::gtk-xft-dpi", lambda *_: self.after("rebuild", 200, self.rebuild))
         window.connect("notify::scale-factor", lambda *_: self.after("rebuild", 200, self.rebuild))
         self.settings.connect("changed", self._settings_changed)
+        if self.glass:
+            window.realize()
+            self.input_region(cairo.Region())
+            self.glass.attach(window.get_window(), *self.middle)
+            window.show()
         self.render()
         if demo:
             GLib.timeout_add(300, self.show_demo)
@@ -378,8 +413,12 @@ class Island:
         # itself, so the rest is made to fit here.
         self.k = k = max(.5, min(3, self.look.get_property("gtk-xft-dpi") / 1024 / 96)) \
             if self.look.get_property("gtk-xft-dpi") > 0 else 1
+        self.glassy = self.glass is not None and self.on("liquid-glass")
+        Ink.use(self.desktop.dark or not self.glassy)
+        colours = PILL if not self.glassy else DARK if Ink.dark else LIGHT
+        names = "".join(f"@define-color {name} {colour};\n" for name, colour in colours.items())
         self.provider.load_from_data(
-            re.sub(r"(\d+)px", lambda m: f"{max(1, round(int(m[1]) * k))}px", CSS).encode())
+            (names + re.sub(r"(\d+)px", lambda m: f"{max(1, round(int(m[1]) * k))}px", CSS)).encode())
         for child in self.stage.get_children():
             self.stage.remove(child)
         self.views, self.opacity, self.zoom = {}, {}, {}
@@ -511,6 +550,12 @@ class Island:
         screen, free = monitor.get_geometry(), monitor.get_workarea()
         self.most = screen.width - self.px(24)
         self.area_w, self.area_h = min(screen.width, self.px(WIDTH)), min(screen.height - self.px(40), self.px(HEIGHT))
+        if self.glass:      # the desktop puts it right under the bar: the gap is inside the window
+            self.area_h = min(self.area_h, screen.height - self.px(150))
+            self.top = self.px(self.number("top-gap"))
+            self.middle = self.desktop.bar_middle() or (screen.x + screen.width // 2, screen.y + 32)
+            self.window.set_size_request(self.area_w, self.area_h)
+            return
         self.top = self.px(TOP)
         self.window.set_size_request(self.area_w, self.area_h)
         self.window.resize(self.area_w, self.area_h)
@@ -560,12 +605,16 @@ class Island:
         if to != (self.to_w, self.to_h):
             self._morph(*to)
         region = cairo.Region() if hide else cairo.Region(cairo.RectangleInt((self.area_w - w) // 2, self.top, w, h))
-        if self.window.get_window():
-            self.window.get_window().input_shape_combine_region(region, 0, 0)
+        self.input_region(region)
         self._animate()
         self._beat()
         if kind == "expanded":
             self._progress()
+
+    def input_region(self, region):
+        """Only the pill takes the pointer."""
+        if self.window.get_window():
+            self.window.get_window().input_shape_combine_region(region, 0, 0)
 
     def _switch(self, kind):
         old, self.view = self.view, kind
@@ -618,7 +667,7 @@ class Island:
         for name, view in self.views.items():
             if name != self.view:
                 view.hide()
-        if not self.shown:
+        if not self.shown and not self.glass:
             self.window.hide()
         return False
 
@@ -627,6 +676,19 @@ class Island:
         self.kick.go(1.045, 110)
         self.after("kick", 110, lambda: (self.kick.go(1, 460, ease=ease_back), self._animate()))
 
+    def _paint_body(self, cr, h):
+        """The island of its own: dark, lighter at the top. Liquid glass is the desktop's."""
+        shade = cairo.LinearGradient(0, 0, 0, h)
+        shade.add_color_stop_rgba(0, .118, .118, .141, .94)
+        shade.add_color_stop_rgba(1, .016, .016, .024, .97)
+        cr.set_source(shade)
+        cr.fill_preserve()
+        glow = cairo.LinearGradient(0, 0, 0, self.px(22))
+        glow.add_color_stop_rgba(0, 1, 1, 1, .09)
+        glow.add_color_stop_rgba(1, 1, 1, 1, 0)
+        cr.set_source(glow)
+        cr.fill_preserve()
+
     def _draw(self, stage, cr):
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0, 0, 0, 0)
@@ -634,27 +696,25 @@ class Island:
         cr.set_operator(cairo.OPERATOR_OVER)
         alpha = self.fade.value
         if alpha <= 0:
+            if self.glass:
+                self.glass.hide()
             return True
         w, h = max(2, round(self.w)), max(2, round(self.h))
         middle, radius = self.area_w / 2, min(h / 2, self.px(self.number("max-radius")))
+        if self.glass:
+            kick = self.kick.value
+            gw, gh = round(w * kick), round(h * kick)
+            self.glass.show(round(middle - gw / 2), max(0, round(self.top + (h - gh) / 2)), gw, gh, min(gh / 2, radius * kick),
+                            Ink.dark, self.glassy, alpha)
         if alpha < 1:
             cr.push_group()
         cr.save()
         cr.translate(middle, self.top + h / 2)
         cr.scale(self.kick.value, self.kick.value)
         cr.translate(-w / 2, -h / 2)
-        # dark glass: lighter at the top, with a hairline rim
         rounded(cr, 0, 0, w, h, radius)
-        glass = cairo.LinearGradient(0, 0, 0, h)
-        glass.add_color_stop_rgba(0, .118, .118, .141, .94)
-        glass.add_color_stop_rgba(1, .016, .016, .024, .97)
-        cr.set_source(glass)
-        cr.fill_preserve()
-        glow = cairo.LinearGradient(0, 0, 0, self.px(22))
-        glow.add_color_stop_rgba(0, 1, 1, 1, .09)
-        glow.add_color_stop_rgba(1, 1, 1, 1, 0)
-        cr.set_source(glow)
-        cr.fill_preserve()
+        if not self.glassy:
+            self._paint_body(cr, h)
         cr.clip()
         for name, view in self.views.items():
             seen = self.opacity[name].value
@@ -673,10 +733,11 @@ class Island:
                 cr.paint_with_alpha(seen)
             cr.restore()
         cr.reset_clip()
-        rounded(cr, .5, .5, w - 1, h - 1, radius - .5)
-        cr.set_source_rgba(1, 1, 1, .14)
-        cr.set_line_width(1)
-        cr.stroke()
+        if not self.glassy:
+            rounded(cr, .5, .5, w - 1, h - 1, radius - .5)
+            cr.set_source_rgba(1, 1, 1, .14)
+            cr.set_line_width(1)
+            cr.stroke()
         cr.restore()
         if alpha < 1:
             cr.pop_group_to_source()
@@ -734,6 +795,8 @@ class Island:
 
     # ------------------------------------------------------------ input --
     def _crossed(self, _window, event, over):
+        if over and self.glass:
+            self.desktop.remember_focus()
         if event.detail == Gdk.NotifyType.INFERIOR:
             return
         self.over = over
@@ -747,7 +810,10 @@ class Island:
 
     def _clicked(self, window, event):
         if event.window != window.get_window():     # one of the buttons, which does its own thing
-            return
+            return False
+        if event.time == self.clicked_at:       # GTK brings a click on a Wayland window twice
+            return True
+        self.clicked_at = event.time
         left = event.button == 1
         if self.view == "compact" and left:
             self.expand(True)
@@ -769,6 +835,9 @@ class Island:
             open_app("cutefish-calendar")
         elif self.activity:
             self.end_activity()
+        return True
+
+    clicked_at = 0
 
     def _scrolled(self, _window, event):
         up, down = Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN
@@ -791,7 +860,6 @@ class Island:
     def listen(self):
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.players = sources.Players(bus, self.players_changed)
-        self.desktop = sources.Desktop(bus, self.dnd_changed)
         self.notes = sources.Notifications(bus, self.note_added, self.note_closed)
         self.sound = sources.Sound(self.volume_changed, self.mic_changed)
         self.brightness = sources.Brightness(
@@ -801,7 +869,11 @@ class Island:
         bus.signal_subscribe("org.cutefish.DisplayConfig", "org.cutefish.DisplayConfig1", "StateChanged", None, None,
                              Gio.DBusSignalFlags.NONE, lambda *_: self.after("restart", 700, self._restart))
         started = now()
-        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        # Wayland tells only the window in use what is copied; X11 programs hear it all
+        self.x11 = Gdk.Display.open(os.environ.get("DISPLAY", "")) if self.glass else Gdk.Display.get_default()
+        if self.x11 is None:
+            sources.log("copied text", "no X11 display")
+        clipboard = Gtk.Clipboard.get_for_display(self.x11 or Gdk.Display.get_default(), Gdk.SELECTION_CLIPBOARD)
         # what was copied before the island started is old news
         clipboard.connect("owner-change", lambda c, _e: now() - started > 1500 and self._copied(c))
         GLib.timeout_add_seconds(1, self._second)
@@ -1041,11 +1113,13 @@ class Island:
             self._animate()
 
     def _show_cover(self):
-        picture, colour = self.cover[1], (1, 1, 1)
+        picture, colour = self.cover[1], Ink.rgb
         if picture:
             small = picture.scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
             n, stride, data = small.get_n_channels(), small.get_rowstride(), small.get_pixels()
             colour = rules.accent(b"".join(data[y * stride:y * stride + 16 * n] for y in range(16)), n)
+            if not Ink.dark:
+                colour = tuple(c * .6 for c in colour)
         for art in (self.art, self.art_big):
             art.show_icons(picture)
         self.bars.colour = self.bars_big.colour = self.track.colour = colour
@@ -1149,6 +1223,7 @@ def tell_running(bus):
 
 
 def main():
+    GLib.set_prgname(NAME)
     locale.setlocale(locale.LC_ALL, "")
     args = sys.argv[1:]
     if "--demo" in args:

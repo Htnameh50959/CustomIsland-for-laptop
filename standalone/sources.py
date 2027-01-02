@@ -286,11 +286,26 @@ def app_info(desktop, name=""):
 
 
 class Desktop:
-    """Cutefish's own notification settings: Do Not Disturb, and apps whose pop-ups are off."""
+    """Cutefish itself: Do Not Disturb, apps whose pop-ups are off, light or dark, and its windows."""
     NAME, PATH = "org.cutefish.Notification", "/Notification"
 
-    def __init__(self, bus, dnd_changed):
+    LOOK, LOOK_PATH = "org.cutefish.Services", "/org/cutefish/Services/Appearance"
+    WINDOWS, WINDOWS_PATH = "org.cutefish.WindowDebug1", "/org/cutefish/WindowDebug1"
+
+    def __init__(self, bus, dnd_changed, look_changed):
         self.bus, self.dnd, self.dnd_changed = bus, None, dnd_changed
+        self.dark, self.in_use = True, None
+        look = self.LOOK + ".Appearance"
+        try:
+            self.dark = bus.call_sync(self.LOOK, self.LOOK_PATH, PROPERTIES, "Get", GLib.Variant("(ss)", [look, "isDarkMode"]),
+                                      None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+        except GLib.Error as problem:
+            log("light or dark", problem.message)
+
+        def changed(_bus, _sender, _path, _interface, _signal, args):
+            self.dark = args.unpack()[0]
+            look_changed()
+        bus.signal_subscribe(self.LOOK, look, "darkModeChanged", self.LOOK_PATH, None, Gio.DBusSignalFlags.NONE, changed)
         bus.signal_subscribe(self.NAME, self.NAME, "doNotDisturbChanged", self.PATH, None,
                              Gio.DBusSignalFlags.NONE, lambda *_: self._ask())
         self._ask()
@@ -317,12 +332,51 @@ class Desktop:
         """done(True) when a fullscreen app is in front at this point of the screen."""
         def answer(got):
             try:
-                full = rules.behind_fullscreen(json.loads(got[0]), x, y)
+                windows = self._others(got[0])
+                full = rules.behind_fullscreen(windows, x, y)
             except (TypeError, KeyError, ValueError):       # a Cutefish that doesn't say
                 full = False
             done(full)
-        name = "org.cutefish.WindowDebug1"
-        call(self.bus, name, "/org/cutefish/WindowDebug1", name, "ListWindows", None, answer)
+        call(self.bus, self.WINDOWS, self.WINDOWS_PATH, self.WINDOWS, "ListWindows", None, answer)
+
+    @staticmethod
+    def _others(text):
+        """The windows, bottom to top, without the island's own."""
+        return [w for w in json.loads(text) if w["title"] != "Custom Island" or w["role"] != "normal"
+                or w["appId"] != GLib.get_prgname()]
+
+    def remember_focus(self):
+        """The pointer came to the island, so a click may follow."""
+        def answer(got):
+            try:
+                self.in_use = next((int(w["id"]) for w in self._others(got[0]) if w["active"]), None)
+            except (TypeError, KeyError, ValueError):
+                self.in_use = None
+        call(self.bus, self.WINDOWS, self.WINDOWS_PATH, self.WINDOWS, "ListWindows", None, answer)
+
+    def give_back_focus(self, clicked):
+        """A click on the island makes it the window in use: the one before is that again. So does closing the
+        window in use, as the island is on top of the others: then it is the next one's turn."""
+        def answer(got):
+            try:
+                windows = [w for w in self._others(got[0]) if w["visible"] and w["role"] in ("normal", "desktop")]
+                ids = [int(w["id"]) for w in windows]
+            except (TypeError, KeyError, ValueError):
+                return
+            if ids:
+                back = self.in_use if clicked and self.in_use in ids else ids[-1]
+                call(self.bus, self.WINDOWS, self.WINDOWS_PATH, self.WINDOWS, "ActivateWindow", GLib.Variant("(t)", [back]))
+        call(self.bus, self.WINDOWS, self.WINDOWS_PATH, self.WINDOWS, "ListWindows", None, answer)
+
+    def bar_middle(self):
+        """Just below the middle of the bar at the top of the main screen: (x, y), or None."""
+        try:
+            text = self.bus.call_sync(self.WINDOWS, self.WINDOWS_PATH, self.WINDOWS, "ListWindows", None, None,
+                                      Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+            x, y, w, h = next(w["bounds"] for w in json.loads(text) if w["role"] == "panel")
+            return x + w // 2, y + h
+        except (GLib.Error, StopIteration, TypeError, KeyError, ValueError):
+            return None
 
 
 # ------------------------------------------------- volume and microphone --

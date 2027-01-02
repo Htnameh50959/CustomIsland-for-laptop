@@ -126,6 +126,10 @@ export function addSettingsPages(window, settings, metadata, standalone = false)
         forPositions(besideGap, ['beside-clock']);
     }
 
+    if (standalone) {
+        group(look, 'Material', null, [toggle('liquid-glass', 'Liquid glass',
+            'The desktop’s own glass, light or dark with it. Off: a dark island')]);
+    }
     group(look, 'Position', null, [
         ...standalone ? [] : [choice('position', 'Where the island sits', null, [
             ['below', 'Float below the top bar'],

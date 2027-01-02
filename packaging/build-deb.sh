@@ -17,7 +17,7 @@ install -D -m 644 -t "$EXT" "$SRC"/{extension,island,keys,motion,mpris,privacy,p
     "$SRC"/{metadata.json,stylesheet.css}
 install -D -m 644 -t "$EXT/app" "$SRC/app/no-gnome.py"
 install -m 755 "$SRC/app/custom-island.sh" "$EXT/app/"
-install -D -m 644 -t "$EXT/standalone" "$SRC"/standalone/{rules,sources}.py
+install -D -m 644 -t "$EXT/standalone" "$SRC"/standalone/{glass,rules,sources}.py
 install -m 755 "$SRC/standalone/island.py" "$EXT/standalone/"
 install -m 755 "$HERE"/{uninstall.sh,extension-on.py,updates.py,install-update.sh} "$EXT/"
 install -D -m 644 -t "$EXT/schemas" "$SRC"/schemas/*.gschema.xml
